@@ -1,0 +1,16 @@
+// The run project launches the bridge's integration tests from its bndruns. Each bndrun is
+// resolved into the build folder and run from there, so the checked-in bndruns carry no
+// -runbundles. itest needs no broker; itest-mqtt and itest-amqp need docker/brokers.sh.
+['itest', 'itest-mqtt', 'itest-amqp'].each { name ->
+    def resolve = tasks.named("resolve.${name}") {
+        outputBndrun = layout.buildDirectory.file("${name}.bndrun")
+        outputs.upToDateWhen { false }
+    }
+    tasks.named("testrun.${name}") {
+        bndrun = resolve.flatMap { it.outputBndrun }
+        outputs.upToDateWhen { false }
+    }
+    tasks.named('testOSGi') { dependsOn "testrun.${name}" }
+}
+// the project's own bundle runs only in the bndruns above
+tasks.named('testOSGi') { actions.clear() }

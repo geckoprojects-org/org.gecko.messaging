@@ -1276,6 +1276,86 @@ message — an expired one reaches no later subscriber, others are delivered at 
 channels last as long as the broker. No size limit. `InMemoryBroker`
 offers `dropConnections()` and `setAvailable(boolean)` for tests.
 
+### 13.8 Typed Event Bridge (`org.gecko.messaging.typedevent`)
+
+Not a binding: a bundle that distributes OSGi Typed Events (Compendium 157) over any instance
+announcing `cloudEvents` (GitHub #43; the idea of RFC 214 *Distributed Eventing*). An
+application keeps publishing and handling typed events; which topics leave or enter the
+framework is configuration.
+
+**Routes.** One factory configuration per route; without a route nothing is forwarded.
+
+| Factory PID | Direction |
+|---|---|
+| `org.gecko.messaging.typedevent.in` (`INBOUND_PID`) | subscribes to `channel`, delivers on `topic` with `TypedEventBus.deliverUntyped` |
+| `org.gecko.messaging.typedevent.out` (`OUTBOUND_PID`) | an `UntypedEventHandler` on `topic` publishes to `channel` |
+
+| Key | Required | Meaning |
+|---|---|---|
+| `messaging.target` | yes | filter selecting the instance; it MUST announce `cloudEvents`, otherwise the route is not active (logged) |
+| `topic` | yes | typed event topic, no wildcards |
+| `channel` | yes | channel, no wildcards and no empty segments |
+| `cloudevent.type` | yes | CloudEvent `type` sent, and expected on receipt; decoupled from the topic |
+| `fields` | yes | allow-list: fields that pass, dotted paths for nested maps (`meta.owner`); a route without it is not active |
+| `fields.required` | no | fields that must be present (non-null); must be in the allow-list |
+| `fields.types` | no | `field:type` with `string`, `long`, `double`, `number`, `boolean`, `map`, `list`, checked on receipt |
+| `cloudevent.attributes` | no (in) | `attribute->field`: CloudEvent attributes (`id`, `source`, `type`, `subject`, `time`, `dataschema`, `specversion`, extensions) put into the event; none without it |
+| `strict` | no (in) | `true`: an event with fields outside the allow-list is dropped instead of filtered |
+| `maxSize` | no | largest JSON data in bytes, both directions; default 65536, MUST be positive |
+| `node.id` | no (out) | CloudEvent `source`; default the framework UUID |
+| `qos` | no (out) | `osgi.messaging.qos` of the published messages |
+| `event.filter` | no (out) | additional filter over the event data, combined with the loop filter |
+
+Topics are one per event type, not one per state: e.g. `org/example/apps/installation` with the
+phase as a field. Local handlers select with `event.filter=(phase=ACTIVE)`; a new state needs no
+new route.
+
+**Conversion.** The bridge loads no application class. Outbound, the bus hands every event,
+also a typed one, as a map; the allowed fields are written as JSON (enums by name, dates and times
+as ISO text, non-finite numbers as `null`). Inbound, the JSON object is filtered and checked and
+delivered untyped; typed handlers get it converted by the bus (strings to enums, numbers to the
+field types). JSON numbers arrive as `Long` or `Double`, which untyped handlers see as such.
+Nesting is limited to 32 levels and number tokens to 64 characters.
+
+**On the wire** an event is a CloudEvent: `type` from the route, `source` the node id,
+`datacontenttype=application/json`, `time`, `data` the allowed fields; the instance chooses
+structured or binary mode by its `cloudEvents` setting. The `id` is `<bridgeId>~<seq>`:
+`bridgeId` a UUID made once per class loader of the bundle (new after a framework restart, so
+`source` + `id` stay unique), `seq` a counter over all outbound routes. No further state.
+
+**Loop and echo prevention.**
+
+- Every event an inbound route delivers carries the field `_geckoCloudEventId`
+  (`IMPORTED_ID_FIELD`) with the CloudEvent id. Outbound routes register with
+  `event.filter=(!(_geckoCloudEventId=*))`: what came from outside never goes out again, also not
+  over several nodes with routes in both directions.
+- An inbound route drops a CloudEvent whose id starts with the own `bridgeId`: the echo of an
+  outbound route of the same framework over the broker (§7).
+- A received event that carries `_geckoCloudEventId` in its data is dropped: a sender cannot
+  forge the mark.
+- Applications may use the field to trace an event and, with the sequence number per
+  `bridgeId`, to detect duplicates and gaps; the bridge keeps nothing.
+
+**Dropped, counted, logged.** Inbound: not a CloudEvent, another `type`, data larger than
+`maxSize`, not JSON, invalid JSON, a required field missing, a field of the wrong type, fields
+outside the allow-list with `strict`, the reserved field. Outbound: a required field missing,
+nesting too deep, larger than `maxSize`, the publish failed (e.g. not connected; no buffer of
+the bridge's own). The first drop of a reason is logged as warning, later ones at FINE.
+
+**Monitoring.** Each active route is a `TypedEventRoute` service (`isInbound`, `getTopic`,
+`getChannel`, `getForwarded`, `getDropped` per reason) with the route's configuration and
+`direction` (`in`/`out`) as service properties.
+
+**Delivery.** At-most-once or at-least-once as the instance's QoS allows; order per route as far
+as the protocol keeps it — `seq` serves gap detection, not a global order. An event published on
+a topic before its outbound route is registered with the bus is not forwarded. Request and
+response through typed events, wildcards in routes and Typed Event 1.1 history are not in scope.
+
+Tests: unit tests in the bundle (`JsonDataTest`, `FieldsTest`); `TypedEventBridgeTest` in
+`org.gecko.messaging.typedevent.itest`, run with memory (`itest.bndrun`), MQTT 5
+(`itest-mqtt.bndrun`) and AMQP (`itest-amqp.bndrun`). Reconnect is covered by the subscription
+rules of §7 (`ReconnectTest`): the route is a plain subscription.
+
 ---
 
 ## 14 Security
@@ -1354,6 +1434,7 @@ An instance with CloudEvents takes CloudEvents only unless `cloudEvents.acceptPl
 | WebSocket paths | no empty, `.` or `..` segments: no channel leaves the base path |
 | Hub | `maxMessageSize`, `maxConnections` (256), `maxOutgoingFrames` (64, slow sessions closed), `Origin` check against `allowedOrigins`, binds `localhost` by default, **no authentication — trusted networks only** |
 | Re-queue memory (mqtt3) | 1024 fingerprints |
+| Typed Event bridge | nothing without a route and an allow-list; `maxSize` (64 KiB) per event, nesting 32, numbers 64 characters; drops counted, the first per reason logged |
 | Reconnect | minimum delay 10 ms, jittered exponential backoff, gives up after 100 failed attempts in a row (`reconnectMaxAttempts`) |
 
 ---
@@ -1564,6 +1645,8 @@ WebSocket, buffering of messages published while disconnected.
 
 ### 17.3 Resolved since the first draft
 
+- GitHub #43: Typed Event bridge (§13.8): routes with allow-lists, CloudEvents with JSON data,
+  loop and echo prevention by the id `<bridgeId>~<seq>`.
 - GitHub #44: reply-to never feeds back (§9.8, §14.2.1): handlers and requests whose channels
   overlap are refused, every message of an exchange but its request carries `replyexchange=true`
   and is never handled as a request. Echo of own publications is defined behaviour (§7).

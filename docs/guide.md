@@ -18,9 +18,10 @@ Contents
 9. [Duplex sessions](#9-duplex-sessions)
 10. [Flow.Publisher](#10-flowpublisher)
 11. [CloudEvents](#11-cloudevents)
-12. [Connection state and monitoring](#12-connection-state-and-monitoring)
-13. [Security defaults and how to open them](#13-security-defaults-and-how-to-open-them)
-14. [Troubleshooting](#14-troubleshooting)
+12. [Typed Events across frameworks](#12-typed-events-across-frameworks)
+13. [Connection state and monitoring](#13-connection-state-and-monitoring)
+14. [Security defaults and how to open them](#14-security-defaults-and-how-to-open-them)
+15. [Troubleshooting](#15-troubleshooting)
 
 ---
 
@@ -342,7 +343,7 @@ stream.forEach(m -> handle(m.getContext().getChannel(), m.payload()));
 - The broker subscription is made when a terminal operation (`forEach`, …) connects. If the
   instance is connected, it is in place when that call returns.
 - It survives reconnects until you close the stream. Connection changes are no stream events;
-  use a `ConnectionListener` (section 12).
+  use a `ConnectionListener` (section 13).
 - Wildcards: `+`/`#` on MQTT and memory, `*`/`#` with `.` on AMQP, none on WebSocket.
 - **You receive your own messages.** An instance that publishes to a channel it subscribed
   receives the message too, like every other subscriber. This is intended: two components that
@@ -421,7 +422,7 @@ MessageContext video = builder.channel("cam/1/video")
 
 With `groupHeader`, `DISCARD_OLDEST` drops whole groups, so nothing reaches the stream without
 its key frame. `SubscriptionDTO.blockedMillis` and `droppedMessages` show a subscriber that
-cannot keep up (section 12).
+cannot keep up (section 13).
 
 ---
 
@@ -696,7 +697,7 @@ exceptions for internals.
 ### 9.6 Monitoring sessions
 
 `ReplyToSubscriptionDTO.session` marks a session handler, and `openSessions` counts its open
-sessions (section 12).
+sessions (section 13).
 
 ---
 
@@ -745,7 +746,64 @@ That is how mqtt3 and websocket get request/response and sessions.
 
 ---
 
-## 12 Connection state and monitoring
+## 12 Typed Events across frameworks
+
+Bundle `org.gecko.messaging.typedevent` (§13.8) carries OSGi Typed Events over a messaging
+instance. Applications keep publishing and handling typed events; routes decide what leaves and
+what enters the framework. **Without a route nothing is forwarded**, and a route forwards only the
+fields of its allow-list.
+
+The instance must announce `cloudEvents` (`cloudEvents=structured` or `binary`). The runtime
+needs a Typed Event implementation, e.g. Aries Typed Event 1.0.1.
+
+**Outbound: a topic goes out.** Example: the installation events of an app store.
+
+```json
+"org.gecko.messaging.typedevent.out~installation": {
+  "messaging.target": "(osgi.messaging.name=main)",
+  "topic": "org/iwoms/portal/apps/installation",
+  "channel": "events/apps/installation",
+  "cloudevent.type": "org.iwoms.portal.apps.installation",
+  "fields": "installation, packageId, version, kind, phase, step, done, total, keepData, failedPhase, reason, rolledBack",
+  "fields.required": "installation, phase"
+}
+```
+
+**Inbound: a channel comes in.** The other node configures the same route the other way round:
+
+```json
+"org.gecko.messaging.typedevent.in~installation": {
+  "messaging.target": "(osgi.messaging.name=main)",
+  "channel": "events/apps/installation",
+  "topic": "org/iwoms/portal/apps/installation",
+  "cloudevent.type": "org.iwoms.portal.apps.installation",
+  "fields": "installation, packageId, version, kind, phase, step, done, total, keepData, failedPhase, reason, rolledBack",
+  "fields.required": "installation, phase",
+  "fields.types": "step:long, total:long, keepData:boolean",
+  "cloudevent.attributes": "source->origin"
+}
+```
+
+A `TypedEventHandler<InstallationEvent>` on the topic receives the DTO: the bus converts the
+map, strings back to enums. An `UntypedEventHandler` sees the map with JSON types (`Long`,
+`Double`, `String`, `Boolean`, maps and lists).
+
+- **One topic per event type.** Put the state into a field (`phase`) rather than into the topic.
+  Routes have no wildcards; local handlers select with `event.filter=(phase=ACTIVE)`.
+- **Both directions on every node** are fine. An event that came in carries
+  `_geckoCloudEventId` and is never sent out again; an event a node sent and receives back is
+  dropped. Its id `<bridgeId>~<seq>` lets you detect duplicates and gaps.
+- **What is dropped** (counted per reason in the `TypedEventRoute` service, the first one logged
+  as warning): no CloudEvent, another `cloudevent.type`, larger than `maxSize` (64 KiB), invalid
+  JSON, a required field missing, a field of the wrong type, and with `strict=true` any field
+  outside the allow-list. Without `strict` such fields are removed.
+- **No buffer.** Events published while the instance is not connected are dropped and counted.
+  Use QoS 1 (`qos`) on the outbound route for at-least-once delivery where the instance allows it.
+- Never put credentials into events; the allow-list decides what leaves, nothing else checks it.
+
+---
+
+## 13 Connection state and monitoring
 
 **Connection events.** Register a `ConnectionListener` service. With `@MessagingTarget` it hears
 the selected instances, without it all of them. It is told the current state when it registers.
@@ -780,7 +838,7 @@ responder does not allow (section 8.3).
 
 ---
 
-## 13 Security defaults and how to open them
+## 14 Security defaults and how to open them
 
 Everything is safe without configuration. Each row says what you give up when you open it.
 
@@ -791,6 +849,7 @@ Everything is safe without configuration. Each row says what you give up when yo
 | Remote failures carry no details | — (use `SessionEndedException` for reasons meant for the other side) | — |
 | CloudEvents instances take CloudEvents only | `cloudEvents.acceptPlain=true` | messages without attributes reach code that expects them |
 | Reply-to never feeds back: overlapping request and reply channels refused, responses never handled as requests | — (fixed) | — |
+| Typed Event bridge forwards nothing without a route, only allow-listed fields, at most 64 KiB | routes, `fields`, `maxSize` | — |
 | Bounded buffers, sizes, sessions, in-flight requests | raise `bufferSize`, `bufferBytes`, `maxMessageSize`, `maxSessions` | memory use a remote party controls |
 | A message re-queued at most once, only on queues | — (fixed) | — |
 | Reconnect gives up after 100 failed attempts in a row | `reconnectMaxAttempts`, `0` for never | an instance that can never reach its broker again (moved, decommissioned, wrong credentials that are not refused as such) keeps connecting unnoticed |
@@ -801,16 +860,18 @@ Everything is safe without configuration. Each row says what you give up when yo
 
 ---
 
-## 14 Troubleshooting
+## 15 Troubleshooting
 
 | Symptom | Cause and remedy |
 |---|---|
 | `FeatureNotSupportedException` naming a feature | The instance does not announce it, see §13.1. Use another binding, or `cloudEvents=structured` for headers, reply-to and sessions on mqtt3 and websocket. |
 | Publish fails with `MessagingException` while starting | Not connected yet. Wait for `CONNECTED` (`ConnectionListener`) or set `publishAwaitConnection`. |
 | Requests time out, the responder logs nothing (only at FINE) | The reply channel is not allowed: `refusedRequests` grows. Add its prefix to `replyToAllowed` on the responder. |
-| Reply-to handler not bound, log "its responses would come back as requests" | Its request channel receives its `replyChannel`, its session channels or `osgi/messaging/reply/…` (often a wildcard such as `#`). Use separate channels (§8.4). |
-| `refusedRequests` grows although the reply channel is allowed | Responses arrive on the request channel (`replyexchange=true`) or requests name the request channel as reply-to. Separate the channels (§8.4). |
+| Reply-to handler not bound, log "its responses would come back as requests" | Its request channel receives its `replyChannel`, its session channels or `osgi/messaging/reply/…` (often a wildcard such as `#`). Use separate channels (section 8.4). |
+| `refusedRequests` grows although the reply channel is allowed | Responses arrive on the request channel (`replyexchange=true`) or requests name the request channel as reply-to. Separate the channels (section 8.4). |
 | `MessagingException` "receives the request itself" | The request names its own channel as reply-to. Use another reply channel. |
+| Typed Event route has no `TypedEventRoute` service | Its configuration is incomplete (no `fields`, a wildcard, an invalid filter) or the instance does not announce `cloudEvents`; the log of SCR says which. |
+| Typed events do not arrive on the other node | Check `getDropped()` of the inbound route: often another `cloudevent.type` or a missing required field. |
 | `openSession` times out | As above for the reply channel R, or no handler bound on the channel (check `osgi.messaging.target`). |
 | Session fails with "named a channel that is not allowed" | The responder's C is not in the requester's `sessionChannelAllowed`. Add the handler's `sessionChannelPrefix` (with `/`) there or as the extension. |
 | `MessagingException` "The responder failed" | The handler threw. The details are in the responder's log. |

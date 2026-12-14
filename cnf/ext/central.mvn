@@ -79,3 +79,8 @@ org.eclipse.fennec.bnd:org.eclipse.fennec.jacoco.bnd.library:0.0.9
 org.eclipse.fennec.bnd:org.eclipse.fennec.osgitest.bnd.library:0.0.9
 
 org.bndtools:org.bndtools.templates.osgi:${bndversion}
+
+# --- Typed Event Service (org.gecko.messaging.typedevent): the API, and Aries for the tests ---
+org.osgi:org.osgi.service.typedevent:1.0.0
+org.apache.aries.typedevent:org.apache.aries.typedevent.bus:1.0.1
+org.apache.aries.component-dsl:org.apache.aries.component-dsl.component-dsl:1.2.2

@@ -38,6 +38,7 @@ described in [docs/migration.md](docs/migration.md).
 | `org.gecko.messaging.amqp` | AMQP 0-9-1 with the RabbitMQ Java client |
 | `org.gecko.messaging.websocket` | Raw WebSocket with the Jetty 12 client: a channel is a URL path |
 | `org.gecko.messaging.websocket.hub` | An embedded Jetty 12 server relaying the messages of a path to its sessions |
+| `org.gecko.messaging.typedevent` | Typed Event bridge: OSGi Typed Events over any instance, routes with allow-lists (integration tests in `*.typedevent.itest`) |
 | `org.gecko.messaging.tck` | The TCK, plus one run project per implementation (`*.tck`) |
 | `org.gecko.messaging.library.workspace` | Bnd workspace library `geckoMessaging` |
 | `org.gecko.messaging.library.project` | Bnd project library `enableMessaging` |

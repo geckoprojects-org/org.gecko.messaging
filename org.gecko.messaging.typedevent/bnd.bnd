@@ -1,0 +1,19 @@
+Bundle-Name: Gecko Messaging Typed Event Bridge
+Bundle-Description: Distributes OSGi Typed Events over a messaging instance: routes, one factory \
+	configuration each, map a messaging channel to a typed event topic (inbound, \
+	org.gecko.messaging.typedevent.in) or a topic to a channel (outbound, \
+	org.gecko.messaging.typedevent.out). Events travel as CloudEvents with JSON data; only the \
+	fields of a route's allow-list pass.
+
+-buildpath: \
+	osgi.annotation;version=latest,\
+	org.gecko.messaging.api;version=snapshot,\
+	org.osgi.framework;version=latest,\
+	org.osgi.service.component.annotations;version=latest,\
+	org.osgi.service.typedevent;version=latest,\
+	org.osgi.util.function;version=latest,\
+	org.osgi.util.promise;version=latest,\
+	org.osgi.util.pushstream;version=latest
+
+-testpath: \
+	assertj-core;version=latest
