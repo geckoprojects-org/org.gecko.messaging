@@ -1366,7 +1366,7 @@ to every client that has the channel's path open, as a Server-Sent Event. Client
 | Item | Value |
 |---|---|
 | Protocol / factory PID | `sse` / `org.gecko.messaging.sse` |
-| Server | a servlet in the Jakarta Servlet Whiteboard 2.0 (async), no server of its own; `osgi.http.whiteboard.target` and `osgi.http.whiteboard.context.select` of the configuration are passed to the servlet as given (unset: every runtime, default context) |
+| Server | a servlet in the Jakarta Servlet Whiteboard 2.0 (async), no server of its own; `osgi.http.whiteboard.target` and `osgi.http.whiteboard.context.select` of the configuration are passed to the servlet as given (unset: every runtime, default context); the runtime picks the context with the longest matching path first, so a `basePath` below another context's path (e.g. a Jakarta REST application) is not reached |
 | Model | channel `a/b` of `basePath` `/events` is `GET /events/a/b`; every client of the path receives every message published to the channel while it is connected |
 | Channels | relative path; empty, `.` and `..` segments refused (`400` on HTTP, `MessagingException` on publish); no wildcards, no queues |
 | Features | `publishSubscribe` (publish only: `subscribe` fails with `FeatureNotSupportedException`), `autoCreate`, `cloudEvents` (structured only, set by default; `binary` or `none` refused), with it `contentType`, `headers`, `generateCorrelationId`; no reply-to, no QoS, no acknowledgement |

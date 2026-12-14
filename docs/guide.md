@@ -827,7 +827,10 @@ Any publisher of the instance writes to the browsers; most often an outbound rou
 Event bridge (section 12) with `"messaging.target": "(osgi.messaging.name=browser)"` and
 `"channel": "events"`. The browser then reads `GET /apps/appstore/events`. With
 `osgi.http.whiteboard.context.select` the servlet goes into another servlet context, whose path
-comes before `basePath` (e.g. a context on `/api` gives `/api/apps/appstore/events`).
+comes before `basePath` (e.g. a context on `/api` gives `/api/apps/appstore/events`). A path
+below another servlet context, such as the base of a Jakarta REST whiteboard application, belongs
+to that context: an `sse` servlet in the default context is not reached there. Keep `basePath`
+outside such paths.
 
 Each message is one event: `id` the CloudEvent id, `event` the CloudEvent type, `data` the whole
 CloudEvent as JSON. The fields of a bridge event are in `data.data`.
@@ -971,7 +974,7 @@ Everything is safe without configuration. Each row says what you give up when yo
 | Typed events do not arrive on the other node | Check `getDropped()` of the inbound route: often another `cloudevent.type` or a missing required field. |
 | SSE request answered `503` | No `SseAuthorizer` bound (check `authorizer.target`), or `maxConnections` streams are open. |
 | SSE request answered `403` | The `SseAuthorizer` refused it or threw (logged as warning). |
-| SSE request answered `404` | No servlet at that path: `basePath`, the servlet context (`osgi.http.whiteboard.context.select`) or `osgi.http.whiteboard.target` do not match. |
+| SSE request answered `404` | No servlet at that path: `basePath`, the servlet context (`osgi.http.whiteboard.context.select`) or `osgi.http.whiteboard.target` do not match. Or another servlet context owns the path: a context with a longer matching path (e.g. a Jakarta REST whiteboard application on `/apps`) wins over the default context, and its servlets never see `basePath`. Choose a `basePath` outside such applications (e.g. `/events/apps`), or select their context. |
 | Browser receives events only in bursts or not at all | A proxy buffers the stream. Turn buffering off for the path (nginx honours `X-Accel-Buffering: no`). |
 | `openSession` times out | As above for the reply channel R, or no handler bound on the channel (check `osgi.messaging.target`). |
 | Session fails with "named a channel that is not allowed" | The responder's C is not in the requester's `sessionChannelAllowed`. Add the handler's `sessionChannelPrefix` (with `/`) there or as the extension. |
