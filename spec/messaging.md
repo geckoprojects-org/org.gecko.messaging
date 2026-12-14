@@ -1115,29 +1115,30 @@ configuration, building on `org.gecko.messaging.core`.
 ### 13.1 Feature Matrix
 
 `●` announced, `○` announced only with `cloudEvents=structured`, `—` not announced. With
-`cloudEvents=binary` (memory, mqtt, amqp only) the column changes only in `cloudEvents`.
+`cloudEvents=binary` (memory, mqtt, amqp only) the column changes only in `cloudEvents`. `sse`
+is publish-only and always structured (§13.9).
 
-| Feature | memory | mqtt | mqtt3 | amqp | websocket |
-|---|---|---|---|---|---|
-| `publishSubscribe` | ● | ● | ● | ● | ● |
-| `pointToPoint` | ● | ● | ● | ● | — |
-| `wildcard` | ● | ● | ● | ● | — |
-| `channelExtension` | ● | — | — | ● | — |
-| `contentType` | ● | ● | ○ | ● | ○ |
-| `headers` | ● | ● | ○ | ● | ○ |
-| `qos` | ● | ● | ● | ● (0, 1) | — |
-| `timeToLive` | ● | ● | — | ● | — |
-| `retain` | ● | ● | ● | — | — |
-| `autoCreate` | ● | ● | ● | ● | ● |
-| `durable` | ● | — | — | ● | — |
-| `acknowledge` | ● | ● | ● | ● | — |
-| `replyTo` | ● | ● | ○ | ● | ○ |
-| `replyToMany` | ● | ● | ○ | ● | ○ |
-| `replyToSubscription` | ● | ● | ○ | ● | ○ |
-| `replyToSession` | ● | ● | ○ | ● | ○ |
-| `generateCorrelationId` | ● | ● | ○ | ● | ○ |
-| `generateReplyChannel` | ● | ● | ○ | ● | ○ |
-| `cloudEvents` | binary/structured | binary/structured | structured | binary/structured | structured |
+| Feature | memory | mqtt | mqtt3 | amqp | websocket | sse |
+|---|---|---|---|---|---|---|
+| `publishSubscribe` | ● | ● | ● | ● | ● | ● (publish) |
+| `pointToPoint` | ● | ● | ● | ● | — | — |
+| `wildcard` | ● | ● | ● | ● | — | — |
+| `channelExtension` | ● | — | — | ● | — | — |
+| `contentType` | ● | ● | ○ | ● | ○ | ● |
+| `headers` | ● | ● | ○ | ● | ○ | ● |
+| `qos` | ● | ● | ● | ● (0, 1) | — | — |
+| `timeToLive` | ● | ● | — | ● | — | — |
+| `retain` | ● | ● | ● | — | — | — |
+| `autoCreate` | ● | ● | ● | ● | ● | ● |
+| `durable` | ● | — | — | ● | — | — |
+| `acknowledge` | ● | ● | ● | ● | — | — |
+| `replyTo` | ● | ● | ○ | ● | ○ | — |
+| `replyToMany` | ● | ● | ○ | ● | ○ | — |
+| `replyToSubscription` | ● | ● | ○ | ● | ○ | — |
+| `replyToSession` | ● | ● | ○ | ● | ○ | — |
+| `generateCorrelationId` | ● | ● | ○ | ● | ○ | ● |
+| `generateReplyChannel` | ● | ● | ○ | ● | ○ | — |
+| `cloudEvents` | binary/structured | binary/structured | structured | binary/structured | structured | structured |
 
 ### 13.2 MQTT 5 (`mqtt`)
 
@@ -1357,6 +1358,76 @@ Tests: unit tests in the bundle (`JsonDataTest`, `FieldsTest`); `TypedEventBridg
 (`itest-mqtt.bndrun`) and AMQP (`itest-amqp.bndrun`). Reconnect is covered by the subscription
 rules of §7 (`ReconnectTest`): the route is a plain subscription.
 
+### 13.9 Server-Sent Events (`sse`)
+
+A publish-only instance for browser clients (GitHub #45): what is published to a channel goes
+to every client that has the channel's path open, as a Server-Sent Event. Clients cannot send.
+
+| Item | Value |
+|---|---|
+| Protocol / factory PID | `sse` / `org.gecko.messaging.sse` |
+| Server | a servlet in the Jakarta Servlet Whiteboard 2.0 (async), no server of its own; `osgi.http.whiteboard.target` and `osgi.http.whiteboard.context.select` of the configuration are passed to the servlet as given (unset: every runtime, default context) |
+| Model | channel `a/b` of `basePath` `/events` is `GET /events/a/b`; every client of the path receives every message published to the channel while it is connected |
+| Channels | relative path; empty, `.` and `..` segments refused (`400` on HTTP, `MessagingException` on publish); no wildcards, no queues |
+| Features | `publishSubscribe` (publish only: `subscribe` fails with `FeatureNotSupportedException`), `autoCreate`, `cloudEvents` (structured only, set by default; `binary` or `none` refused), with it `contentType`, `headers`, `generateCorrelationId`; no reply-to, no QoS, no acknowledgement |
+| Methods | `GET` only; every other method `405` |
+
+**Wire format.** Per message one event; the instance always runs with structured CloudEvents:
+
+```
+id: <CloudEvent id>
+event: <CloudEvent type>
+data: <the CloudEvent, structured JSON>
+
+```
+
+`data` is the whole envelope, one `data:` line per line of it (compact JSON is one line); the
+client reads the event's own fields from `data.data`. Line breaks in `id` and `event` are
+removed, so no field can be forged. A payload that is no envelope goes out without `id` and
+`event`. Response headers: `Content-Type: text/event-stream;charset=UTF-8`,
+`Cache-Control: no-store`, `X-Accel-Buffering: no`. The first frame of a stream is a heartbeat,
+so the client knows it is open. **No buffer, no replay**: a message reaches the clients connected
+at that moment; `Last-Event-ID` is ignored. A client that reconnects reads the current state
+through the application's API.
+
+**Heartbeat.** A comment `":\n\n"` on a stream silent for `heartbeat` seconds, written by the
+instance's scheduler (no thread of its own). A failing write closes the client and frees its
+place.
+
+**Slow clients.** Each client has a queue of `maxQueuedFrames` frames, written without blocking
+whenever the container can take them. A client whose queue is full is closed: the publisher is
+never held up by a browser. The TCP connection of a client that does not read ends with the
+HTTP runtime's idle timeout.
+
+**Authorization** (key `authorization`):
+
+| Value | Behaviour |
+|---|---|
+| `authorizer` (default) | every request is decided by an `SseAuthorizer` service (`authorize(instance, channel, request)`), selected with `authorizer.target`; none bound: `503`; refused or failed: `403` |
+| `gateway` | the instance checks nothing and trusts the gateway in front of it; logged as warning at start. The HTTP runtime must be reachable through the gateway only (e.g. bound to `localhost`) |
+
+| Key | Default | Meaning |
+|---|---|---|
+| `basePath` | required | path below which the channels lie, e.g. `/events` |
+| `authorization` | `authorizer` | see above |
+| `authorizer.target` | none | filter selecting the `SseAuthorizer` |
+| `heartbeat` | `20` | s of silence before a comment is written (min 1) |
+| `maxConnections` | `64` | open streams of the instance, then `503` |
+| `maxQueuedFrames` | `64` | frames queued per client, then the client is closed |
+| `maxMessageSize` | `1048576` | bytes, checked before publishing; announced in `osgi.messaging.maxMessageSize` |
+
+Core: the four-argument constructor of `AbstractMessagingInstance` takes features the instance
+never announces, even when the structured envelope would carry them (here the reply-to family).
+
+Tests: `SseFramesTest` in the bundle; `SseBindingTest` in `org.gecko.messaging.sse.itest` with
+Felix HTTP (Jetty 12): several clients per path and none on others, the event fields, heartbeat,
+a client that does not read is closed without holding up the publisher or the others,
+`authorizer` without service `503`, refused `403`, allowed stream, a foreign authorizer not used,
+`maxConnections`, `maxMessageSize`, `405`, `400`, subscribe refused, no reply-to announced,
+binary refused, and end to end a typed event through an outbound route of §13.8 to a client. The
+TCK of §15 is not run against `sse`: it observes every behaviour through a subscription of the
+instance under test, which a publish-only instance does not have.
+
 ---
 
 ## 14 Security
@@ -1435,6 +1506,7 @@ An instance with CloudEvents takes CloudEvents only unless `cloudEvents.acceptPl
 | WebSocket paths | no empty, `.` or `..` segments: no channel leaves the base path |
 | Hub | `maxMessageSize`, `maxConnections` (256), `maxOutgoingFrames` (64, slow sessions closed), `Origin` check against `allowedOrigins`, binds `localhost` by default, **no authentication — trusted networks only** |
 | Re-queue memory (mqtt3) | 1024 fingerprints |
+| SSE | `maxConnections` (64, then `503`), `maxQueuedFrames` (64, slow clients closed), `maxMessageSize`; no stream without an `SseAuthorizer` unless `authorization=gateway` is set; paths below `basePath` only; `GET` only |
 | Typed Event bridge | nothing without a route and an allow-list; `maxSize` (64 KiB) per event, nesting 32, numbers 64 characters; drops counted, the first per reason logged |
 | Reconnect | minimum delay 10 ms, jittered exponential backoff, gives up after 100 failed attempts in a row (`reconnectMaxAttempts`) |
 
@@ -1648,6 +1720,8 @@ WebSocket, buffering of messages published while disconnected.
 
 - GitHub #43: Typed Event bridge (§13.8): routes with allow-lists, CloudEvents with JSON data,
   loop and echo prevention by the id `<bridgeId>~<seq>`.
+- GitHub #45: Server-Sent Events binding `sse` (§13.9), publish-only, authorization required by
+  default.
 - GitHub #44: reply-to never feeds back (§9.8, §14.2.1): handlers and requests whose channels
   overlap are refused, every message of an exchange but its request carries `replyexchange=true`
   and is never handled as a request. Echo of own publications is defined behaviour (§7).

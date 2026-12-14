@@ -84,3 +84,11 @@ org.bndtools:org.bndtools.templates.osgi:${bndversion}
 org.osgi:org.osgi.service.typedevent:1.0.0
 org.apache.aries.typedevent:org.apache.aries.typedevent.bus:1.0.1
 org.apache.aries.component-dsl:org.apache.aries.component-dsl.component-dsl:1.2.2
+
+# --- Server-Sent Events binding (org.gecko.messaging.sse): Jakarta Servlet Whiteboard; Felix HTTP
+# with Jetty 12 for the tests ---
+jakarta.servlet:jakarta.servlet-api:6.0.0
+org.osgi:org.osgi.service.servlet:2.0.0
+org.apache.felix:org.apache.felix.http.jetty12:2.0.10
+org.apache.felix:org.apache.felix.http.servlet-api:6.1.0
+org.apache.felix:org.apache.felix.http.wrappers:6.1.0

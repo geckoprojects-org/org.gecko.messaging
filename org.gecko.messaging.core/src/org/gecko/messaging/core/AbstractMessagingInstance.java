@@ -170,6 +170,20 @@ public abstract class AbstractMessagingInstance {
 	 * @param features the features this instance supports with this configuration
 	 */
 	protected AbstractMessagingInstance(String protocol, MessagingConfiguration config, Collection<String> features) {
+		this(protocol, config, features, List.of());
+	}
+
+	/**
+	 * Creates the instance of a protocol that cannot offer everything the CloudEvents envelope
+	 * would add, such as a publish-only one that can never receive a reply.
+	 *
+	 * @param protocol the protocol name, e.g. {@code sse}
+	 * @param config the configuration
+	 * @param features the features this instance supports with this configuration
+	 * @param withheld features never announced, even when the envelope would carry them
+	 */
+	protected AbstractMessagingInstance(String protocol, MessagingConfiguration config, Collection<String> features,
+			Collection<String> withheld) {
 		this.protocol = requireNonNull(protocol);
 		this.config = requireNonNull(config);
 		// before any thread exists: a store that cannot be read fails the instance here
@@ -187,6 +201,7 @@ public abstract class AbstractMessagingInstance {
 			// sessions are built of these: generated channels, correlation and control headers
 			f.add(FEATURE_REPLY_TO_SESSION);
 		}
+		f.removeAll(withheld);
 		this.features = new Features(f);
 		String name = config.name();
 		this.scheduler = new ScheduledThreadPoolExecutor(1, threads("msg-" + name + "-scheduler"));

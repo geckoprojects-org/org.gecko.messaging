@@ -19,9 +19,10 @@ Contents
 10. [Flow.Publisher](#10-flowpublisher)
 11. [CloudEvents](#11-cloudevents)
 12. [Typed Events across frameworks](#12-typed-events-across-frameworks)
-13. [Connection state and monitoring](#13-connection-state-and-monitoring)
-14. [Security defaults and how to open them](#14-security-defaults-and-how-to-open-them)
-15. [Troubleshooting](#15-troubleshooting)
+13. [Events to the browser (SSE)](#13-events-to-the-browser-sse)
+14. [Connection state and monitoring](#14-connection-state-and-monitoring)
+15. [Security defaults and how to open them](#15-security-defaults-and-how-to-open-them)
+16. [Troubleshooting](#16-troubleshooting)
 
 ---
 
@@ -79,6 +80,7 @@ Each binding is a DS component with a factory PID and `configurationPolicy = REQ
 | AMQP 0-9-1 | `org.gecko.messaging.amqp` | `amqp://user@host:5672/vhost`, `amqps://…` |
 | WebSocket | `org.gecko.messaging.websocket` | `ws://host:port/base`, `wss://…` |
 | In memory | `org.gecko.messaging.memory` | `memory://<broker>` (optional, default `default`) |
+| Server-Sent Events (publish only, section 13) | `org.gecko.messaging.sse` | — (`basePath` in the HTTP Whiteboard) |
 | WebSocket hub (server, not an instance) | `org.gecko.messaging.websocket.hub` | — |
 
 With the Configurator:
@@ -265,6 +267,8 @@ a subtree and nothing beside it (not `app/replies-admin`).
 
 The hub has no authentication. Use it on trusted networks only.
 
+The keys of `sse` are in section 13.
+
 ### 3.9 Extensions per message, subscription or request
 
 Set with `builder.extensionEntry(key, value)`.
@@ -343,7 +347,7 @@ stream.forEach(m -> handle(m.getContext().getChannel(), m.payload()));
 - The broker subscription is made when a terminal operation (`forEach`, …) connects. If the
   instance is connected, it is in place when that call returns.
 - It survives reconnects until you close the stream. Connection changes are no stream events;
-  use a `ConnectionListener` (section 13).
+  use a `ConnectionListener` (section 14).
 - Wildcards: `+`/`#` on MQTT and memory, `*`/`#` with `.` on AMQP, none on WebSocket.
 - **You receive your own messages.** An instance that publishes to a channel it subscribed
   receives the message too, like every other subscriber. This is intended: two components that
@@ -422,7 +426,7 @@ MessageContext video = builder.channel("cam/1/video")
 
 With `groupHeader`, `DISCARD_OLDEST` drops whole groups, so nothing reaches the stream without
 its key frame. `SubscriptionDTO.blockedMillis` and `droppedMessages` show a subscriber that
-cannot keep up (section 13).
+cannot keep up (section 14).
 
 ---
 
@@ -697,7 +701,7 @@ exceptions for internals.
 ### 9.6 Monitoring sessions
 
 `ReplyToSubscriptionDTO.session` marks a session handler, and `openSessions` counts its open
-sessions (section 13).
+sessions (section 14).
 
 ---
 
@@ -803,7 +807,99 @@ map, strings back to enums. An `UntypedEventHandler` sees the map with JSON type
 
 ---
 
-## 13 Connection state and monitoring
+## 13 Events to the browser (SSE)
+
+Bundle `org.gecko.messaging.sse` (§13.9) is a messaging instance that only publishes: every
+browser that has a channel's path open receives what is published there, as a Server-Sent Event.
+It registers a servlet in the Jakarta Servlet Whiteboard, so the runtime needs an HTTP
+implementation (e.g. Felix HTTP Jetty 12). Browsers cannot send anything.
+
+```json
+"org.gecko.messaging.sse~browser": {
+  "osgi.messaging.name": "browser",
+  "osgi.http.whiteboard.target": "(id=portalHttp)",
+  "basePath": "/apps/appstore",
+  "authorization": "gateway"
+}
+```
+
+Any publisher of the instance writes to the browsers; most often an outbound route of the Typed
+Event bridge (section 12) with `"messaging.target": "(osgi.messaging.name=browser)"` and
+`"channel": "events"`. The browser then reads `GET /apps/appstore/events`. With
+`osgi.http.whiteboard.context.select` the servlet goes into another servlet context, whose path
+comes before `basePath` (e.g. a context on `/api` gives `/api/apps/appstore/events`).
+
+Each message is one event: `id` the CloudEvent id, `event` the CloudEvent type, `data` the whole
+CloudEvent as JSON. The fields of a bridge event are in `data.data`.
+
+```
+id: 3f2a…c1~42
+event: org.iwoms.portal.apps.installation
+data: {"specversion":"1.0","id":"3f2a…c1~42","source":"…","type":"org.iwoms.portal.apps.installation","time":"…","datacontenttype":"application/json","data":{"installation":"i-7","phase":"ACTIVE"}}
+
+```
+
+**Who may read.** By default (`authorization=authorizer`) every request needs an
+`SseAuthorizer` service; while none is bound, the instance answers `503`:
+
+```java
+@Component(property = "realm=portal")
+public class PortalAuthorizer implements SseAuthorizer {
+    @Override
+    public boolean authorize(String instance, String channel, HttpServletRequest request) {
+        return tokens.isValid(request.getHeader("Authorization"));
+    }
+}
+```
+
+Select it with `"authorizer.target": "(realm=portal)"`. With a gateway in front that already
+checks every request (Caddy `forward_auth`, APISIX), set `authorization=gateway`. **Then the
+HTTP runtime must be reachable through the gateway only**, for example bound to `localhost`
+(`org.apache.felix.http.host=localhost`); otherwise anyone who reaches the port reads the events.
+
+**In the browser.** `EventSource` cannot send an `Authorization` header. Use cookies the gateway
+or the authorizer checks, or a `fetch` stream:
+
+```js
+const res = await fetch('/apps/appstore/events', { headers: { Authorization: `Bearer ${token}` } });
+const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+let buf = '';
+for (;;) {
+  const { value, done } = await reader.read();
+  if (done) break;                       // closed: reconnect after a pause, then reload the state
+  buf += value;
+  let end;
+  while ((end = buf.indexOf('\n\n')) >= 0) {
+    const frame = buf.slice(0, end); buf = buf.slice(end + 2);
+    const data = frame.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n');
+    if (data) handle(JSON.parse(data));  // the CloudEvent; heartbeats (":") have no data
+  }
+}
+```
+
+- **No replay.** A browser receives what is published while it is connected. After a reconnect,
+  load the current state through the application's API. `Last-Event-ID` is ignored.
+- **Six connections per origin** under HTTP/1.1, shared by all tabs. Hold the stream in one tab
+  and pass events on with `BroadcastChannel`, or serve over HTTP/2.
+- **Heartbeat** every 20 s (`heartbeat`) on a silent stream keeps proxies from closing it and
+  lets the instance notice browsers that are gone.
+- **Slow browsers are closed** when `maxQueuedFrames` (64) frames wait for them; the publisher is
+  never held up. A proxy in front must not buffer the stream (`X-Accel-Buffering: no` is set).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `basePath` | required | path below which the channels lie |
+| `authorization` | `authorizer` | `authorizer` or `gateway` |
+| `authorizer.target` | none | filter selecting the `SseAuthorizer` |
+| `osgi.http.whiteboard.target`, `osgi.http.whiteboard.context.select` | none | passed to the servlet |
+| `heartbeat` | `20` | s |
+| `maxConnections` | `64` | open streams, then `503` |
+| `maxQueuedFrames` | `64` | frames waiting per browser, then it is closed |
+| `maxMessageSize` | `1048576` | bytes, checked before publishing |
+
+---
+
+## 14 Connection state and monitoring
 
 **Connection events.** Register a `ConnectionListener` service. With `@MessagingTarget` it hears
 the selected instances, without it all of them. It is told the current state when it registers.
@@ -838,7 +934,7 @@ responder does not allow (section 8.3).
 
 ---
 
-## 14 Security defaults and how to open them
+## 15 Security defaults and how to open them
 
 Everything is safe without configuration. Each row says what you give up when you open it.
 
@@ -856,11 +952,12 @@ Everything is safe without configuration. Each row says what you give up when yo
 | Broker certificate and host name always checked | `tls.truststore` for a private CA | — (no switch to turn it off) |
 | Passwords never in service properties, DTOs or logs | use `.password`, `.tls.*.password` | — |
 | Warning on credentials over a plain scheme | use `ssl://`, `wss://`, `amqps://` | — |
+| SSE streams only with an `SseAuthorizer` (`503` without one), bounded connections and queues | `authorization=gateway` | anyone who reaches the HTTP runtime without the gateway reads the events |
 | WebSocket hub on `localhost`, `Origin` checked | `host`, `allowedOrigins` | the hub has no authentication |
 
 ---
 
-## 15 Troubleshooting
+## 16 Troubleshooting
 
 | Symptom | Cause and remedy |
 |---|---|
@@ -872,6 +969,10 @@ Everything is safe without configuration. Each row says what you give up when yo
 | `MessagingException` "receives the request itself" | The request names its own channel as reply-to. Use another reply channel. |
 | Typed Event route has no `TypedEventRoute` service | Its configuration is incomplete (no `fields`, a wildcard, an invalid filter) or the instance does not announce `cloudEvents`; the log of SCR says which. |
 | Typed events do not arrive on the other node | Check `getDropped()` of the inbound route: often another `cloudevent.type` or a missing required field. |
+| SSE request answered `503` | No `SseAuthorizer` bound (check `authorizer.target`), or `maxConnections` streams are open. |
+| SSE request answered `403` | The `SseAuthorizer` refused it or threw (logged as warning). |
+| SSE request answered `404` | No servlet at that path: `basePath`, the servlet context (`osgi.http.whiteboard.context.select`) or `osgi.http.whiteboard.target` do not match. |
+| Browser receives events only in bursts or not at all | A proxy buffers the stream. Turn buffering off for the path (nginx honours `X-Accel-Buffering: no`). |
 | `openSession` times out | As above for the reply channel R, or no handler bound on the channel (check `osgi.messaging.target`). |
 | Session fails with "named a channel that is not allowed" | The responder's C is not in the requester's `sessionChannelAllowed`. Add the handler's `sessionChannelPrefix` (with `/`) there or as the extension. |
 | `MessagingException` "The responder failed" | The handler threw. The details are in the responder's log. |

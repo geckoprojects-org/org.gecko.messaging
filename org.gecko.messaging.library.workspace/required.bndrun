@@ -4,6 +4,8 @@
 -runee: JavaSE-21
 -resolve.effective: active
 
+# org.eclipse.jetty.io by name: Felix HTTP (for sse) exports its packages too, and without it the
+# WebSocket client would need the HTTP server
 -runrequires: \
 	bnd.identity;id='org.gecko.messaging.api',\
 	bnd.identity;id='org.gecko.messaging.core',\
@@ -14,6 +16,8 @@
 	bnd.identity;id='org.gecko.messaging.websocket',\
 	bnd.identity;id='org.gecko.messaging.websocket.hub',\
 	bnd.identity;id='org.gecko.messaging.typedevent',\
+	bnd.identity;id='org.gecko.messaging.sse',\
+	bnd.identity;id='org.eclipse.jetty.io',\
 	bnd.identity;id='org.gecko.messaging.library.project',\
 	bnd.identity;id='org.apache.felix.scr',\
 	bnd.identity;id='org.apache.felix.configadmin'
@@ -33,7 +37,6 @@
 	org.eclipse.jetty.client;version='[12.1.14,12.1.15)',\
 	org.eclipse.jetty.compression.common;version='[12.1.14,12.1.15)',\
 	org.eclipse.jetty.http;version='[12.1.14,12.1.15)',\
-	org.eclipse.jetty.io;version='[12.1.14,12.1.15)',\
 	org.eclipse.jetty.server;version='[12.1.14,12.1.15)',\
 	org.eclipse.jetty.util;version='[12.1.14,12.1.15)',\
 	org.eclipse.jetty.websocket.api;version='[12.1.14,12.1.15)',\
@@ -64,4 +67,8 @@
 	org.apache.aries.typedevent.bus;version='[1.0.1,1.0.2)',\
 	org.gecko.messaging.typedevent;version=snapshot,\
 	org.osgi.service.typedevent;version='[1.0.0,1.0.1)',\
-	org.osgi.util.converter;version='[1.0.9,1.0.10)'
+	org.osgi.util.converter;version='[1.0.9,1.0.10)',\
+	org.apache.felix.http.jetty12;version='[2.0.10,2.0.11)',\
+	org.apache.felix.http.servlet-api;version='[6.1.0,6.1.1)',\
+	org.gecko.messaging.sse;version=snapshot,\
+	org.eclipse.jetty.io;version='[12.1.14,12.1.15)'

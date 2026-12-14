@@ -1,0 +1,21 @@
+Bundle-Name: Gecko Messaging Server-Sent Events
+Bundle-Description: A publish-only messaging instance for browser clients: a servlet in the \
+	Jakarta Servlet Whiteboard streams what is published to a channel to every client that has the \
+	channel's path open, as Server-Sent Events with the CloudEvent as data. Clients cannot send. \
+	Factory configuration org.gecko.messaging.sse.
+
+-buildpath: \
+	osgi.annotation;version=latest,\
+	org.gecko.messaging.api;version=snapshot,\
+	org.gecko.messaging.core;version=snapshot,\
+	org.osgi.framework;version=latest,\
+	org.osgi.service.component.annotations;version=latest,\
+	org.osgi.service.servlet;version=latest,\
+	org.osgi.namespace.implementation;version=latest,\
+	org.osgi.namespace.service;version=latest,\
+	org.osgi.util.promise;version=latest,\
+	jakarta.servlet-api;version=latest
+
+-testpath: \
+	assertj-core;version=latest,\
+	org.osgi.util.pushstream;version=latest

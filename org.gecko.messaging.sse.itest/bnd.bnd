@@ -1,0 +1,29 @@
+Bundle-Name: Gecko Messaging Server-Sent Events Integration Tests
+Bundle-Description: Tests the sse binding in a framework with Felix HTTP (Jetty 12): HTTP clients \
+	read the streams the tests' instances publish to, and a Typed Event bridge route ends in an \
+	sse instance.
+
+-library: enableOSGi-Test
+
+-buildpath: \
+	osgi.annotation;version=latest,\
+	org.gecko.messaging.api;version=snapshot,\
+	org.gecko.messaging.sse;version=snapshot,\
+	org.gecko.messaging.typedevent;version=snapshot,\
+	jakarta.servlet-api;version=latest,\
+	org.osgi.dto;version=latest,\
+	org.osgi.framework;version=latest,\
+	org.osgi.service.cm;version=latest,\
+	org.osgi.service.typedevent;version=latest,\
+	org.osgi.util.function;version=latest,\
+	org.osgi.util.promise;version=latest,\
+	org.osgi.util.pushstream;version=latest,\
+	org.osgi.util.tracker;version=latest
+
+-testpath: \
+	assertj-core;version=latest
+
+# a run project: launches only, nothing to publish
+-dependson: org.gecko.messaging.api, org.gecko.messaging.core, org.gecko.messaging.sse, \
+	org.gecko.messaging.typedevent
+-releaserepo:

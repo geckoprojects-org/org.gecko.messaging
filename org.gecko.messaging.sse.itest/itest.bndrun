@@ -1,0 +1,17 @@
+# The sse binding in Felix HTTP (Jetty 12) on port 18095; no broker needed.
+-library: enableOSGi-Test
+-include: ${workspace}/cnf/ext/tck-run.bnd
+
+-runrequires: \
+	bnd.identity;id='org.gecko.messaging.sse.itest',\
+	bnd.identity;id='org.gecko.messaging.sse',\
+	bnd.identity;id='org.gecko.messaging.typedevent',\
+	bnd.identity;id='org.apache.felix.http.jetty12',\
+	bnd.identity;id='org.apache.aries.typedevent.bus',\
+	bnd.identity;id='slf4j.simple',\
+	${tck.runrequires}
+
+-runproperties.itest: \
+	org.osgi.service.http.port=18095,\
+	org.apache.felix.http.host=localhost,\
+	itest.port=18095
