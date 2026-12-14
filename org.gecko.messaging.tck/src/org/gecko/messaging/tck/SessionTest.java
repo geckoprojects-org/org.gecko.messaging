@@ -455,4 +455,12 @@ public class SessionTest extends AbstractMessagingTest {
 		return -1;
 	}
 
+	@Test
+	void aSessionWhoseReplyChannelIsItsChannelFails() throws Exception {
+		String channel = DEFAULT_REPLY_CHANNEL_PREFIX + tck.channel("session", "self");
+		Throwable failure = replyTo.openSession(builder().content(Tck.bytes("open")).buildMessage(),
+				builder().channel(channel).replyTo(channel).buildContext()).getFailure();
+		assertThat(failure).isInstanceOf(MessagingException.class);
+	}
+
 }

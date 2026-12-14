@@ -81,4 +81,22 @@ class AmqpInstanceTest {
 		assertThat(AmqpInstance.headerOf(Map.of("k", "v"))).isInstanceOf(String.class);
 	}
 
+	@Test
+	void routingKeysMatchLikeTheTopicExchange() {
+		AmqpInstance a = instance(Map.of());
+		assertThat(a.channelMatches("a.b", "a.b")).isTrue();
+		assertThat(a.channelMatches("a.b", "a.c")).isFalse();
+		assertThat(a.channelMatches("a.*", "a.b")).isTrue();
+		assertThat(a.channelMatches("a.*", "a.b.c")).isFalse();
+		assertThat(a.channelMatches("a.#", "a")).isTrue();
+		assertThat(a.channelMatches("a.#", "a.b.c")).isTrue();
+		assertThat(a.channelMatches("#", "x.y")).isTrue();
+		assertThat(a.channelMatches("a.#.c", "a.c")).isTrue();
+		assertThat(a.channelMatches("a.#.c", "a.b.b.c")).isTrue();
+		assertThat(a.channelMatches("a.#.c", "a.b.d")).isFalse();
+		// MQTT wildcards are literal here
+		assertThat(a.channelMatches("a.+", "a.b")).isFalse();
+		assertThat(a.channelMatches("a/b", "a/b")).isTrue();
+	}
+
 }

@@ -560,6 +560,12 @@ Rules:
   cancellation, fatal connect failure, a failing consumer); it is closed normally when the
   instance stops.
 - Messages of one subscription are delivered in the order received.
+- **Own publications (echo).** An instance receives what it publishes to a channel it has
+  subscribed itself, like any other subscriber; publisher and subscriber are not told apart. This
+  is defined behaviour, not a loop: two components of one framework sharing an instance reach each
+  other only so, and MQTT (`noLocal` off) and AMQP (every bound queue) behave alike. An
+  implementation MUST NOT suppress it. Nothing is published again because of it; feedback arises
+  only where something publishes in reaction to a received message (§9.8).
 - A message the instance cannot decode (e.g. an invalid CloudEvent) is dropped, rejected without
   re-queue and logged without stack trace.
 
@@ -703,12 +709,13 @@ Registered when `replyTo` is announced.
 | `publishWithReply(Message[, MessageContext])` | `Promise<Message>` with the first response; fails with `TimeoutException` after the reply timeout, and with `MessagingException` at once on a response carrying `replyerror`. Every failure goes through the promise. |
 | `publishWithReplyMany(Message[, MessageContext])` | `PushStream<Message>`; requires `replyToMany` (`FeatureNotSupportedException` thrown at once). The request is published when the stream is connected. The stream ends with the response carrying header `replycomplete=true` (not part of the stream) or when the consumer closes it; it fails with `MessagingException` if that response also carries `replyerror`, and with `TimeoutException` if no response arrives within the timeout since the request or the previous response while the consumer is not behind. |
 
-Reply headers (`MessagingConstants`, both valid CloudEvents extension names):
+Reply headers (`MessagingConstants`, all valid CloudEvents extension names):
 
 | Constant | Header | Value | Meaning |
 |---|---|---|---|
 | `HEADER_REPLY_COMPLETE` | `replycomplete` | `true` | Last, empty response of a response stream. |
 | `HEADER_REPLY_ERROR` | `replyerror` | short reason | The exchange ended with a failure of the responder. |
+| `HEADER_REPLY_EXCHANGE` | `replyexchange` | `true` | Every message of an exchange except its request: responses, session messages and session control messages (§9.8). |
 
 The requester's `MessagingException` reads `The responder failed: <reason>`, the remote reason cut
 to 64 characters without control characters.
@@ -725,6 +732,10 @@ Rules:
   (`MessagingException` otherwise). A second request with a correlation id that is still waiting
   fails with `MessagingException`.
 - Timeout: `osgi.messaging.replyTo.timeout` if positive, else configuration `replyTimeout`.
+- A request whose reply channel receives the request itself (equal to, or as a wildcard
+  matching, its channel; without channel extension) fails with `MessagingException` before
+  anything is sent (§9.8). A message on the reply channel that names a reply-to channel is a
+  request, not a response, and is not taken.
 - A response stream is buffered like a subscription stream (§7, §8): `bufferSize`, `bufferBytes`,
   `queuePolicy` and `groupHeader` of the request's extensions, bounded by the instance's; invalid
   settings throw at once. The settings are not sent with the request. Each request has a buffer of
@@ -764,7 +775,11 @@ Rules:
 
 - A handler without target or channel property MUST NOT be bound. A many-handler is not bound on
   an instance without `replyToMany` (logged). A handler whose subscription fails the feature check
-  is not bound.
+  is not bound. A handler whose request channel receives its own `replyChannel`, the channels of
+  its sessions or the generated reply channels is not bound (logged, §9.8).
+- Every message the whiteboard sends carries `replyexchange=true`, also a response the handler
+  built without the builder it was given. A received message with it is not handled and counted
+  in `refusedRequests`.
 - Per request, the handler gets a builder already set to reply channel and the request's
   correlation id (a fresh one per response for many-handlers). A single response is published if
   non-null; a many-stream is published as a stream publish (§6.1: pulled only while the send
@@ -903,6 +918,40 @@ nothing is shown without its group start.
 
 `ReplyToSubscriptionDTO.session` and `openSessions` show a handler's sessions. TCK:
 `SessionTest`; load profile `aVideoStreamWithCommands` (§15.6).
+
+### 9.8 Feedback
+
+Reply-to is the only place where the implementation publishes in reaction to a received message.
+If a request channel receives what is sent in reply, a response comes back as a request and is
+answered again, without end, or a requester takes its own request as the response. The
+implementation MUST NOT feed back by itself, whatever the configuration; there is no setting to
+allow it. A channel meant for requests and responses at once is two channels.
+
+| Case | Rule |
+|---|---|
+| Handler's `replyChannel` received by its request channel (equal, or matched by a wildcard) | not bound, logged |
+| Session channels (`sessionChannelPrefix` + `/…`) or generated reply channels received by the request channel | not bound, logged |
+| Request whose reply-to channel is received by the request channel of the handler | not handled, counted in `refusedRequests` |
+| Received message with `replyexchange=true` on a request channel | not handled, counted in `refusedRequests` |
+| Requester: reply channel receives the request itself | `MessagingException` before sending (`publishWithReply` through the promise, `publishWithReplyMany` and `openSession` as their failure) |
+| Requester: message on the reply channel naming a reply-to channel | not taken as response |
+
+Matching follows the wildcard rules of the binding (§4.2: `+`/`#` with `/`, AMQP `*`/`#` with
+`.`); without wildcards it is equality. A request channel with a channel extension (AMQP exchange
+and routing key) is not checked statically: responses go to the topic exchange.
+
+The marker `replyexchange=true` covers what the static checks cannot see, e.g. two handlers whose
+reply channels are each other's request channels, or responders on other nodes. It is set on
+every response, error response and end of a response stream, and on every data and control
+message of a duplex session in both directions; only the request and the session's `open` lack
+it. Consequence: a response is never a request, also not for a handler on another node — a chain
+of handlers forwards with an explicit request, not with a response. Responses of foreign
+responders without the marker are still taken by the requester; the requester does not require
+it.
+
+Echo of own publications (§7) is not feedback and stays as it is. Feedback built by applications
+that subscribe and publish again is theirs to avoid; the user guide shows how, and the Typed Event
+bridge (GitHub #43) marks what it imported.
 
 ---
 
@@ -1259,6 +1308,13 @@ A failing responder answers with `replyerror=The responder failed` (§9.3): the 
 MUST NOT carry exception text or other internals of the responder. The requester quotes the
 received reason cut to 64 characters without control characters.
 
+#### 14.2.1 Feedback
+
+A configuration error or a forged request MUST NOT make the implementation answer itself without
+end: that would use up the broker, the network and the handler's side effects. The checks and the
+marker of §9.8 are always on and cannot be switched off. A refused handler is logged; refused
+messages are counted in `refusedRequests`.
+
 ### 14.3 CloudEvents Envelope
 
 The structured envelope parser (no dependency, no reflection) MUST refuse: nesting deeper than 64
@@ -1473,7 +1529,7 @@ to a channel).
 | MSG130 | MUST | Publish-subscribe channels | Met | 4.1 | `PublishSubscribeTest.everySubscriberOfATopicReceives` |
 | MSG140 | MUST | Quality of service | Met (AMQP 0–1, WebSocket 0) | 6 | `DeliveryOptionsTest.atLeastOnceIsConfirmed`, `atMostOnceIsAlwaysAccepted`, `invalidQosFails`, `subscriptionsOfOneChannelWithDifferentQosAllReceive` |
 | MSG150 | MUST | Send-and-forget and send-and-forward | Met | 6 | `DeliveryOptionsTest.atMostOnceIsAlwaysAccepted`, `atLeastOnceIsConfirmed` |
-| MSG160 | SHOULD | Reply-to, caller and receiver side | Met | 9 | `ReplyToTest.*`, `ReplyToWhiteboardTest.*` (incl. `requestNamingAForeignReplyChannelIsNotAnswered`, `aFailingHandlerFailsTheRequestAtOnce`, `aFailingResponseStreamEndsWithAnError`, `aSlowConsumerReceivesEveryResponseOfAFastResponder`) |
+| MSG160 | SHOULD | Reply-to, caller and receiver side | Met | 9 | `ReplyToTest.*`, `ReplyToWhiteboardTest.*` (incl. `requestNamingAForeignReplyChannelIsNotAnswered`, `aFailingHandlerFailsTheRequestAtOnce`, `aFailingResponseStreamEndsWithAnError`, `aSlowConsumerReceivesEveryResponseOfAFastResponder`; feedback §9.8: `aHandlerWhoseReplyChannelIsItsRequestChannelIsNotBound`, `aHandlerWhoseRequestChannelMatchesItsReplyChannelIsNotBound`, `aRequestWhoseReplyChannelIsTheRequestChannelIsNotHandled`, `twoHandlersDoNotAnswerEachOther`, `aResponseBuiltWithoutTheBuilderIsMarkedToo`), `ReplyToTest.aRequestWhoseReplyChannelIsItsChannelFails`, `aRequestOnTheReplyChannelIsNotTakenAsResponse`, `SessionTest.aSessionWhoseReplyChannelIsItsChannelFails` |
 | MSG170 | SHOULD | Filter semantics: exchange/routing key, wildcards | Met (memory, MQTT, AMQP) | 4.2, 4.3 | `ChannelTypesTest.singleLevelWildcard`, `multiLevelWildcard`, `channelExtension` |
 | MSG180 | MAY | Auto-create / do-not-autocreate | Met — do-not-autocreate kept on AMQP, refused with `FeatureNotSupportedException` where channels are created on first use (MQTT) | 4.4 | `ChannelTypesTest.noAutoCreateIsKeptOrRefused`, `DeliveryOptionsTest.durableQueueDelivers` |
 | MSG200 | MUST | Byte bodies | Met | 5.1 | `PublishSubscribeTest.allByteValuesSurvive`, `emptyPayload`; `MessageContextTest.payloadBuffersAreIndependent` |
@@ -1507,6 +1563,10 @@ WebSocket, buffering of messages published while disconnected.
    `cleanStart`/`sessionExpiryInterval` (mqtt) and `cleanSession` (mqtt3).
 
 ### 17.3 Resolved since the first draft
+
+- GitHub #44: reply-to never feeds back (§9.8, §14.2.1): handlers and requests whose channels
+  overlap are refused, every message of an exchange but its request carries `replyexchange=true`
+  and is never handled as a request. Echo of own publications is defined behaviour (§7).
 
 - Received messages that are no CloudEvent: dropped and counted by default, delivered unchanged
   with `cloudEvents.acceptPlain` (§11.1).

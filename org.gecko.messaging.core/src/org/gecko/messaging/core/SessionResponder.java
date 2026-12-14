@@ -142,6 +142,7 @@ final class SessionResponder {
 		lastSent = System.nanoTime();
 		instance.publish(instance.newBuilder().buildMessage(), instance.newBuilder().channel(replyChannel).correlationId(id)
 				.header(HEADER_SESSION, "accept").header(HEADER_SESSION_CHANNEL, channel).header(HEADER_SESSION_LEASE, lease)
+				.header(HEADER_REPLY_EXCHANGE, Boolean.TRUE)
 				.buildContext()).onFailure(t -> end(t, false));
 	}
 
@@ -206,7 +207,7 @@ final class SessionResponder {
 				awaitCredit();
 			}
 			lastSent = System.nanoTime();
-			return m;
+			return ReplyToWhiteboard.marked(instance, m);
 		}), null).onSuccess(n -> {
 			// onSuccess, not onResolve: a failed stream must not end the session as completed
 			if (!ended.get()) {
@@ -256,7 +257,7 @@ final class SessionResponder {
 		}
 		// the session's addressing wins over what the application's message carries
 		b.channel(replyChannel).correlationId(id).header(HEADER_SESSION, null).header(HEADER_REPLY_ERROR, null)
-				.header(HEADER_SESSION_REASON, reason.getReason());
+				.header(HEADER_SESSION_REASON, reason.getReason()).header(HEADER_REPLY_EXCHANGE, Boolean.TRUE);
 		instance.publish(b.buildMessage(), null).onFailure(t -> LOG.log(Level.FINE, "Session " + id + ": could not send its end", t));
 	}
 
@@ -273,7 +274,8 @@ final class SessionResponder {
 
 	private void sendControl(String kind, boolean failed) {
 		lastSent = System.nanoTime();
-		MessageContextBuilder b = instance.newBuilder().channel(replyChannel).correlationId(id).header(HEADER_SESSION, kind);
+		MessageContextBuilder b = instance.newBuilder().channel(replyChannel).correlationId(id).header(HEADER_SESSION, kind)
+				.header(HEADER_REPLY_EXCHANGE, Boolean.TRUE);
 		if (failed) {
 			b.header(HEADER_REPLY_ERROR, ReplyToWhiteboard.RESPONDER_FAILED);
 		}

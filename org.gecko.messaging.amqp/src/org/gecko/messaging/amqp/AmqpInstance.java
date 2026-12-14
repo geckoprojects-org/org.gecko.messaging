@@ -137,6 +137,27 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		return true;
 	}
 
+	/** Topic exchange matching: separator {@code .}, {@code *} one word, {@code #} none or more. */
+	@Override
+	protected boolean channelMatches(String subscription, String channel) {
+		return routingKeyMatches(subscription.split("\\.", -1), 0, channel.split("\\.", -1), 0);
+	}
+
+	static boolean routingKeyMatches(String[] pattern, int p, String[] key, int k) {
+		if (p == pattern.length) {
+			return k == key.length;
+		}
+		if (pattern[p].equals("#")) {
+			for (int i = k; i <= key.length; i++) {
+				if (routingKeyMatches(pattern, p + 1, key, i)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		return k < key.length && (pattern[p].equals("*") || pattern[p].equals(key[k])) && routingKeyMatches(pattern, p + 1, key, k + 1);
+	}
+
 	@Override
 	protected boolean doConnect(long timeoutMillis) throws Exception {
 		ConnectionFactory factory = new ConnectionFactory();

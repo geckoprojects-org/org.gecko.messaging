@@ -227,4 +227,98 @@ public class ReplyToWhiteboardTest extends AbstractMessagingTest {
 		assertThat(failure).isInstanceOf(MessagingException.class).hasMessageContaining("responder failed");
 	}
 
+	/*
+	 * Feedback (#44): the implementation never feeds back by itself. A response never comes back
+	 * as a request, whatever the configuration.
+	 */
+
+	@Test
+	void aHandlerWhoseReplyChannelIsItsRequestChannelIsNotBound() throws Exception {
+		String channel = tck.channel("wb", "selfReply");
+		Hashtable<String, Object> props = handlerProperties(channel);
+		props.put(REPLY_TO_SUBSCRIPTION_REPLY_CHANNEL_PROPERTY, channel);
+		List<String> handled = Collections.synchronizedList(new ArrayList<>());
+		register(ReplyToSingleSubscriptionHandler.class, (request, response) -> {
+			handled.add(Tck.text(request));
+			return response.content(Tck.bytes("again")).buildMessage();
+		}, props);
+		tck.settle();
+		assertThat(runtime.getRuntimeDTO().replyToSubscriptions).noneMatch(d -> channel.equals(d.requestChannel.name));
+		publisher.publish(text(channel, "start")).getValue();
+		tck.settle();
+		assertThat(handled).as("its responses would come back as requests").isEmpty();
+	}
+
+	@Test
+	void aHandlerWhoseRequestChannelMatchesItsReplyChannelIsNotBound() {
+		assumeTrue(tck.has(FEATURE_WILDCARD));
+		String channel = tck.channel("wb", "wildReply", tck.multiWildcard());
+		Hashtable<String, Object> props = handlerProperties(channel);
+		props.put(REPLY_TO_SUBSCRIPTION_REPLY_CHANNEL_PROPERTY, tck.channel("wb", "wildReply", "replies"));
+		register(ReplyToSingleSubscriptionHandler.class, (request, response) -> response.buildMessage(), props);
+		tck.settle();
+		assertThat(runtime.getRuntimeDTO().replyToSubscriptions).noneMatch(d -> channel.equals(d.requestChannel.name));
+	}
+
+	@Test
+	void aRequestWhoseReplyChannelIsTheRequestChannelIsNotHandled() throws Exception {
+		// allowed by replyToAllowed, so only the feedback check refuses it
+		String channel = DEFAULT_REPLY_CHANNEL_PREFIX + tck.channel("wb", "selfRequest");
+		List<String> handled = Collections.synchronizedList(new ArrayList<>());
+		register(ReplyToSingleSubscriptionHandler.class, (request, response) -> {
+			handled.add(Tck.text(request));
+			return response.content(Tck.bytes("answer")).buildMessage();
+		}, handlerProperties(channel));
+		awaitBound(channel);
+		publisher.publish(builder().content(Tck.bytes("q")).buildMessage(),
+				builder().channel(channel).correlationId("self-1").replyTo(channel).buildContext()).getValue();
+		tck.await("request refused", () -> awaitBound(channel).refusedRequests == 1);
+		tck.settle();
+		assertThat(handled).as("not handled at all").isEmpty();
+	}
+
+	@Test
+	void twoHandlersDoNotAnswerEachOther() throws Exception {
+		String a = tck.channel("wb", "pingPong", "a");
+		String b = tck.channel("wb", "pingPong", "b");
+		List<String> atA = Collections.synchronizedList(new ArrayList<>());
+		List<String> atB = Collections.synchronizedList(new ArrayList<>());
+		Hashtable<String, Object> propsA = handlerProperties(a);
+		propsA.put(REPLY_TO_SUBSCRIPTION_REPLY_CHANNEL_PROPERTY, b);
+		Hashtable<String, Object> propsB = handlerProperties(b);
+		propsB.put(REPLY_TO_SUBSCRIPTION_REPLY_CHANNEL_PROPERTY, a);
+		register(ReplyToSingleSubscriptionHandler.class, (request, response) -> {
+			atA.add(Tck.text(request));
+			return response.content(Tck.bytes("from a")).buildMessage();
+		}, propsA);
+		register(ReplyToSingleSubscriptionHandler.class, (request, response) -> {
+			atB.add(Tck.text(request));
+			return response.content(Tck.bytes("from b")).buildMessage();
+		}, propsB);
+		awaitBound(a);
+		awaitBound(b);
+		publisher.publish(text(a, "start")).getValue();
+		tck.await("the response of a not taken as request by b", () -> awaitBound(b).refusedRequests == 1);
+		tck.settle();
+		assertThat(atA).containsExactly("start");
+		assertThat(atB).isEmpty();
+	}
+
+	@Test
+	void aResponseBuiltWithoutTheBuilderIsMarkedToo() throws Exception {
+		String channel = tck.channel("wb", "ownMessage");
+		String replies = tck.channel("wb", "ownMessage", "replies");
+		Hashtable<String, Object> props = handlerProperties(channel);
+		props.put(REPLY_TO_SUBSCRIPTION_REPLY_CHANNEL_PROPERTY, replies);
+		// the handler ignores the builder it is given
+		register(ReplyToSingleSubscriptionHandler.class,
+				(request, response) -> builder().channel(replies).content(Tck.bytes("own")).buildMessage(), props);
+		awaitBound(channel);
+		List<Message> received = collect(replies);
+		publisher.publish(text(channel, "q")).getValue();
+		tck.awaitSize(received, 1);
+		// on protocols with string headers the value arrives as text
+		assertThat(String.valueOf(received.get(0).getContext().getHeaders().get(HEADER_REPLY_EXCHANGE))).isEqualTo("true");
+	}
+
 }

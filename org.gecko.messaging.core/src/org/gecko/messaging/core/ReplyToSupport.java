@@ -373,6 +373,7 @@ final class ReplyToSupport implements ReplyToPublisher {
 			replyTo = sharedChannel();
 			shared = true;
 		}
+		checkFeedback(instance, ctx, replyTo);
 		Long t = Extensions.number(ctx.getExtensions().get(EXTENSION_REPLY_TIMEOUT));
 		long timeout = t != null && t > 0 ? t : instance.getConfiguration().replyTimeout();
 		// settings of the requesting side, not to be sent
@@ -381,6 +382,20 @@ final class ReplyToSupport implements ReplyToPublisher {
 				.extensionEntry(EXTENSION_BUFFER_BYTES, null).extensionEntry(EXTENSION_QUEUE_POLICY, null)
 				.extensionEntry(EXTENSION_GROUP_HEADER, null).buildContext();
 		return new Request(requestMessage, request, correlationId, replyTo, shared, timeout);
+	}
+
+	/**
+	 * Refuses a request whose reply channel receives the request itself: the requester would take
+	 * its own request as the response.
+	 *
+	 * @param instance the instance
+	 * @param request the request context with the channel
+	 * @param replyTo the reply channel
+	 */
+	static void checkFeedback(AbstractMessagingInstance instance, MessageContext request, String replyTo) {
+		if (request.getChannelExtension() == null && instance.channelMatches(replyTo, request.getChannel())) {
+			throw new MessagingException("The reply channel " + replyTo + " receives the request itself");
+		}
 	}
 
 	private String sharedChannel() {
@@ -448,6 +463,11 @@ final class ReplyToSupport implements ReplyToPublisher {
 		public long accept(Message message) {
 			String id = message.getContext().getCorrelationId();
 			Pending p = id == null ? null : pending.get(id);
+			if (p != null && message.getContext().getReplyToChannel() != null) {
+				// it names a reply channel: a request, not a response
+				LOG.fine(() -> "Dropping a request on the reply channel of " + id);
+				p = null;
+			}
 			if (p == null) {
 				LOG.fine(() -> "Dropping a response without waiting request: " + id);
 				taken(message);

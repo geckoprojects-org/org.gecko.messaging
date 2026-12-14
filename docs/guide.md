@@ -344,6 +344,11 @@ stream.forEach(m -> handle(m.getContext().getChannel(), m.payload()));
 - It survives reconnects until you close the stream. Connection changes are no stream events;
   use a `ConnectionListener` (section 12).
 - Wildcards: `+`/`#` on MQTT and memory, `*`/`#` with `.` on AMQP, none on WebSocket.
+- **You receive your own messages.** An instance that publishes to a channel it subscribed
+  receives the message too, like every other subscriber. This is intended: two components that
+  share an instance reach each other this way. If you subscribe and publish again in reaction,
+  make sure what you publish does not land on a channel you subscribed, or mark it and filter it
+  out; otherwise you build a loop.
 - **Queues** (competing consumers): publisher and subscriber both set
   `EXTENSION_CHANNEL_TYPE = CHANNEL_TYPE_QUEUE`. On MQTT this is a shared subscription
   (`$share/<sharedGroup>/…`).
@@ -487,6 +492,24 @@ a `replyToAllowed` prefix. By default that is `osgi/messaging/reply/` and the su
 `ReplyToSubscriptionDTO.refusedRequests`. If callers use fixed reply channels (`calc.replies`),
 list them on the responder: `replyToAllowed = "calc.replies"`. A handler's own `replyChannel`
 property is not checked; you configured it yourself.
+
+### 8.4 No feedback
+
+The responder never answers itself. Request and reply channels must not overlap:
+
+- A handler whose request channel receives its `replyChannel` (equal, or by a wildcard such as
+  `calc/#` with `calc/replies`), its session channels or the generated reply channels
+  (`osgi/messaging/reply/…`) is **not bound**; the log says why.
+- A request whose reply-to channel is the handler's request channel is not handled
+  (`refusedRequests`).
+- `publishWithReply`, `publishWithReplyMany` and `openSession` fail with `MessagingException` if
+  the reply channel is the request channel.
+- Every response carries the header `replyexchange=true`, also one you build yourself. A handler
+  never takes such a message as a request, so two handlers whose reply channels are each other's
+  request channels do not play ping-pong. To chain handlers, send a new request from the first
+  one; a response is never a request.
+
+There is no switch to allow feedback. Use two channels.
 
 ---
 
@@ -767,6 +790,7 @@ Everything is safe without configuration. Each row says what you give up when yo
 | Session messages only to the same channels | `sessionChannelAllowed`, extension per session, `*` for any | a forged `accept` directs the requester's messages anywhere |
 | Remote failures carry no details | — (use `SessionEndedException` for reasons meant for the other side) | — |
 | CloudEvents instances take CloudEvents only | `cloudEvents.acceptPlain=true` | messages without attributes reach code that expects them |
+| Reply-to never feeds back: overlapping request and reply channels refused, responses never handled as requests | — (fixed) | — |
 | Bounded buffers, sizes, sessions, in-flight requests | raise `bufferSize`, `bufferBytes`, `maxMessageSize`, `maxSessions` | memory use a remote party controls |
 | A message re-queued at most once, only on queues | — (fixed) | — |
 | Reconnect gives up after 100 failed attempts in a row | `reconnectMaxAttempts`, `0` for never | an instance that can never reach its broker again (moved, decommissioned, wrong credentials that are not refused as such) keeps connecting unnoticed |
@@ -784,6 +808,9 @@ Everything is safe without configuration. Each row says what you give up when yo
 | `FeatureNotSupportedException` naming a feature | The instance does not announce it, see §13.1. Use another binding, or `cloudEvents=structured` for headers, reply-to and sessions on mqtt3 and websocket. |
 | Publish fails with `MessagingException` while starting | Not connected yet. Wait for `CONNECTED` (`ConnectionListener`) or set `publishAwaitConnection`. |
 | Requests time out, the responder logs nothing (only at FINE) | The reply channel is not allowed: `refusedRequests` grows. Add its prefix to `replyToAllowed` on the responder. |
+| Reply-to handler not bound, log "its responses would come back as requests" | Its request channel receives its `replyChannel`, its session channels or `osgi/messaging/reply/…` (often a wildcard such as `#`). Use separate channels (§8.4). |
+| `refusedRequests` grows although the reply channel is allowed | Responses arrive on the request channel (`replyexchange=true`) or requests name the request channel as reply-to. Separate the channels (§8.4). |
+| `MessagingException` "receives the request itself" | The request names its own channel as reply-to. Use another reply channel. |
 | `openSession` times out | As above for the reply channel R, or no handler bound on the channel (check `osgi.messaging.target`). |
 | Session fails with "named a channel that is not allowed" | The responder's C is not in the requester's `sessionChannelAllowed`. Add the handler's `sessionChannelPrefix` (with `/`) there or as the extension. |
 | `MessagingException` "The responder failed" | The handler threw. The details are in the responder's log. |

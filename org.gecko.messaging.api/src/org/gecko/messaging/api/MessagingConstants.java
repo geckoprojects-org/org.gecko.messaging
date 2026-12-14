@@ -260,6 +260,15 @@ public final class MessagingConstants {
 	public static final String HEADER_REPLY_ERROR = "replyerror";
 
 	/**
+	 * Header of every message of a reply-to exchange except its request, value {@code true}:
+	 * responses, and the data and control messages of a duplex session in both directions. A
+	 * whiteboard handler never takes a message with it as a request, so a response that reaches a
+	 * request channel cannot feed back into another exchange. The name is a valid CloudEvents
+	 * extension name.
+	 */
+	public static final String HEADER_REPLY_EXCHANGE = "replyexchange";
+
+	/**
 	 * Header of the control messages of a duplex session: {@code open}, {@code accept},
 	 * {@code ready}, {@code credit}, {@code ping} or {@code close}. Messages with it are not delivered to the
 	 * application.
