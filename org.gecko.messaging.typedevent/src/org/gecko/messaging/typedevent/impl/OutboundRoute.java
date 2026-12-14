@@ -148,6 +148,11 @@ public final class OutboundRoute implements UntypedEventHandler, TypedEventRoute
 	}
 
 	@Override
+	public long getEchoes() {
+		return 0;
+	}
+
+	@Override
 	public Map<String, Long> getDropped() {
 		return drops.counts();
 	}

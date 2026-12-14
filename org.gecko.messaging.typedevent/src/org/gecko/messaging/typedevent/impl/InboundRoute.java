@@ -50,6 +50,7 @@ public final class InboundRoute implements TypedEventRoute {
 	private final RouteSettings settings;
 	private final Drops drops;
 	private final AtomicLong forwarded = new AtomicLong();
+	private final AtomicLong echoes = new AtomicLong();
 	private final PushStream<Message> stream;
 	private final ServiceRegistration<TypedEventRoute> registration;
 
@@ -92,7 +93,8 @@ public final class InboundRoute implements TypedEventRoute {
 		}
 		CloudEvent event = ce.getCloudEvent();
 		if (EventIds.isOwn(event.getId())) {
-			// an echo of an outbound route of this bridge: not counted, it is expected
+			// an echo of an outbound route of this bridge: expected, counted apart from drops
+			echoes.incrementAndGet();
 			return;
 		}
 		if (!settings.type.equals(event.getType())) {
@@ -175,6 +177,11 @@ public final class InboundRoute implements TypedEventRoute {
 	@Override
 	public long getForwarded() {
 		return forwarded.get();
+	}
+
+	@Override
+	public long getEchoes() {
+		return echoes.get();
 	}
 
 	@Override

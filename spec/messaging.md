@@ -1343,7 +1343,8 @@ nesting too deep, larger than `maxSize`, the publish failed (e.g. not connected;
 the bridge's own). The first drop of a reason is logged as warning, later ones at FINE.
 
 **Monitoring.** Each active route is a `TypedEventRoute` service (`isInbound`, `getTopic`,
-`getChannel`, `getForwarded`, `getDropped` per reason) with the route's configuration and
+`getChannel`, `getForwarded`, `getEchoes` — own events received back, expected and not a drop —
+and `getDropped` per reason) with the route's configuration and
 `direction` (`in`/`out`) as service properties.
 
 **Delivery.** At-most-once or at-least-once as the instance's QoS allows; order per route as far

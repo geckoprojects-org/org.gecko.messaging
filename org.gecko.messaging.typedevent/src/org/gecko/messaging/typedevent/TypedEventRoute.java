@@ -37,6 +37,12 @@ public interface TypedEventRoute {
 	long getForwarded();
 
 	/**
+	 * @return the own events an inbound route received back over the broker and dropped as
+	 *         expected (echo); always 0 for an outbound route. Information, not an error.
+	 */
+	long getEchoes();
+
+	/**
 	 * @return the events dropped so far per reason, e.g. {@code "no CloudEvent"},
 	 *         {@code "wrong type"}, {@code "too large"}, {@code "required field missing"}
 	 */

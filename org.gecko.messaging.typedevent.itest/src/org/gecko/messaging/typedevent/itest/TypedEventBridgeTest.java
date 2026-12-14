@@ -365,6 +365,8 @@ public class TypedEventBridgeTest {
 		settle();
 		assertThat(local).as("only the local event, not its echo").hasSize(1);
 		assertThat(in.getForwarded()).isZero();
+		await("echo counted", () -> in.getEchoes() == 1);
+		assertThat(in.getDropped()).as("an echo is no drop").isEmpty();
 	}
 
 	@Test
