@@ -58,9 +58,11 @@ final class RouteSettings {
 			throw new IllegalArgumentException(MAX_SIZE + " must be positive");
 		}
 		this.attributes = pairs(props.get(CLOUDEVENT_ATTRIBUTES), "->");
-		for (String field : attributes.values()) {
-			if (field.equals(IMPORTED_ID_FIELD)) {
-				throw new IllegalArgumentException(IMPORTED_ID_FIELD + " is reserved");
+		List<String> named = new ArrayList<>(list(props.get(FIELDS)));
+		named.addAll(attributes.values());
+		for (String field : named) {
+			if (field.equals(IMPORTED_ID_FIELD) || field.equals(RELAYED_FIELD)) {
+				throw new IllegalArgumentException(field + " is reserved");
 			}
 		}
 		Object s = props.get(STRICT);

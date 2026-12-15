@@ -1306,6 +1306,7 @@ framework is configuration.
 | `node.id` | no (out) | CloudEvent `source`; default the framework UUID |
 | `qos` | no (out) | `osgi.messaging.qos` of the published messages |
 | `event.filter` | no (out) | additional filter over the event data, combined with the loop filter |
+| `relayImported` | no (out) | `true`: also forward events an inbound route delivered (relay, e.g. MQTT → SSE); default `false` |
 
 Topics are one per event type, not one per state: e.g. `org/example/apps/installation` with the
 phase as a field. Local handlers select with `event.filter=(phase=ACTIVE)`; a new state needs no
@@ -1332,8 +1333,15 @@ structured or binary mode by its `cloudEvents` setting. The `id` is `<bridgeId>~
   over several nodes with routes in both directions.
 - An inbound route drops a CloudEvent whose id starts with the own `bridgeId`: the echo of an
   outbound route of the same framework over the broker (§7).
-- A received event that carries `_geckoCloudEventId` in its data is dropped: a sender cannot
-  forge the mark.
+- A received event that carries `_geckoCloudEventId` or `_geckoRelayed` in its data is dropped:
+  a sender cannot forge the marks. Neither field may be in an allow-list or an attribute mapping.
+- **Relay (`relayImported=true`, #47).** Such an outbound route also forwards imported events,
+  as every route only its allow-list, under a new id of this bridge, and adds the CloudEvent
+  extension attribute `geckorelayed=true`. An inbound route marks an event with that attribute
+  with the field `_geckoRelayed` (`RELAYED_FIELD`); an outbound route never relays such an event
+  again (drop "relayed before"). So an event is relayed at most once, also when two nodes relay
+  in opposite directions. Within one bridge a relay cannot loop anyway: what it publishes comes
+  back as echo. Without `relayImported` the loop filter above stays as it is.
 - Applications may use the field to trace an event and, with the sequence number per
   `bridgeId`, to detect duplicates and gaps; the bridge keeps nothing.
 
@@ -1341,7 +1349,7 @@ structured or binary mode by its `cloudEvents` setting. The `id` is `<bridgeId>~
 `maxSize`, not JSON, invalid JSON, a required field missing, a field of the wrong type, fields
 outside the allow-list with `strict`, the reserved field. Outbound: a required field missing,
 nesting too deep, larger than `maxSize`, the publish failed (e.g. not connected; no buffer of
-the bridge's own). The first drop of a reason is logged as warning, later ones at FINE.
+the bridge's own), relayed before. The first drop of a reason is logged as warning, later ones at FINE.
 
 **Monitoring.** Each active route is a `TypedEventRoute` service (`isInbound`, `getTopic`,
 `getChannel`, `getForwarded`, `getEchoes` — own events received back, expected and not a drop —

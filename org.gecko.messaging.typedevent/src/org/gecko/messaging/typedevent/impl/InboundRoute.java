@@ -132,8 +132,8 @@ public final class InboundRoute implements TypedEventRoute {
 			drops.drop("invalid JSON data");
 			return;
 		}
-		if (data.containsKey(IMPORTED_ID_FIELD)) {
-			drops.drop("reserved field " + IMPORTED_ID_FIELD);
+		if (data.containsKey(IMPORTED_ID_FIELD) || data.containsKey(RELAYED_FIELD)) {
+			drops.drop("reserved field");
 			return;
 		}
 		if (settings.strict && settings.fields.hasOthers(data)) {
@@ -156,6 +156,9 @@ public final class InboundRoute implements TypedEventRoute {
 			}
 		});
 		allowed.put(IMPORTED_ID_FIELD, event.getId());
+		if (event.getExtensions() != null && event.getExtensions().containsKey(RELAYED_ATTRIBUTE)) {
+			allowed.put(RELAYED_FIELD, Boolean.TRUE);
+		}
 		publisher.deliverUntyped(allowed);
 		forwarded.incrementAndGet();
 	}

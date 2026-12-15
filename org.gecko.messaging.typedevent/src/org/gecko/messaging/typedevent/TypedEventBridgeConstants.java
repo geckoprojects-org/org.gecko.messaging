@@ -86,6 +86,15 @@ public final class TypedEventBridgeConstants {
 	/** Outbound: an additional filter over the event data, as {@code event.filter}. */
 	public static final String EVENT_FILTER = "event.filter";
 
+	/**
+	 * Outbound: also forward events an inbound route delivered (boolean, default {@code false}).
+	 * An event is relayed at most once: the relayed CloudEvent carries {@link #RELAYED_ATTRIBUTE},
+	 * an inbound route marks such an event with {@link #RELAYED_FIELD}, and no outbound route
+	 * relays it again (drop {@code "relayed before"}). Within one bridge a relay cannot loop
+	 * anyway: its own events come back as echoes.
+	 */
+	public static final String RELAY_IMPORTED = "relayImported";
+
 	/** Service property of a {@link TypedEventRoute}: {@link #DIRECTION_IN} or {@link #DIRECTION_OUT}. */
 	public static final String DIRECTION = "direction";
 
@@ -102,5 +111,14 @@ public final class TypedEventBridgeConstants {
 	 * with the id's sequence number to detect duplicates and gaps.
 	 */
 	public static final String IMPORTED_ID_FIELD = "_geckoCloudEventId";
+
+	/**
+	 * The field an inbound route adds to an event that was relayed before (it carried
+	 * {@link #RELAYED_ATTRIBUTE}). An outbound route never relays such an event again.
+	 */
+	public static final String RELAYED_FIELD = "_geckoRelayed";
+
+	/** CloudEvent extension attribute of an event an outbound route relayed: {@code true}. */
+	public static final String RELAYED_ATTRIBUTE = "geckorelayed";
 
 }

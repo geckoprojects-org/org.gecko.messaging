@@ -58,6 +58,7 @@ public final class OutboundRoute implements UntypedEventHandler, TypedEventRoute
 	private Integer qos;
 	private Drops drops;
 	private ServiceRegistration<?> registration;
+	private boolean relayImported;
 
 	@Reference(name = "messaging")
 	void bindMessaging(MessagePublisher publisher, Map<String, Object> properties) {
@@ -74,21 +75,28 @@ public final class OutboundRoute implements UntypedEventHandler, TypedEventRoute
 		Object q = properties.get(QOS);
 		this.qos = q == null ? null : Integer.valueOf(q.toString().trim());
 		this.drops = new Drops("Outbound route " + settings.topic + " -> " + settings.channel);
-		// never what an inbound route delivered: no feedback
-		String filter = "(!(" + IMPORTED_ID_FIELD + "=*))";
+		Object relay = properties.get(RELAY_IMPORTED);
+		this.relayImported = relay != null && Boolean.parseBoolean(relay.toString().trim());
+		// without relayImported never what an inbound route delivered: no feedback; with it the
+		// handler counts what was relayed before
+		String filter = relayImported ? null : "(!(" + IMPORTED_ID_FIELD + "=*))";
 		Object extra = properties.get(EVENT_FILTER);
 		if (extra != null && !extra.toString().isBlank()) {
-			filter = "(&" + filter + extra.toString().trim() + ")";
+			filter = filter == null ? extra.toString().trim() : "(&" + filter + extra.toString().trim() + ")";
 		}
-		try {
-			FrameworkUtil.createFilter(filter);
-		} catch (InvalidSyntaxException e) {
-			throw new IllegalArgumentException("Invalid " + EVENT_FILTER, e);
+		if (filter != null) {
+			try {
+				FrameworkUtil.createFilter(filter);
+			} catch (InvalidSyntaxException e) {
+				throw new IllegalArgumentException("Invalid " + EVENT_FILTER, e);
+			}
 		}
 		Hashtable<String, Object> props = Routes.serviceProperties(properties);
 		props.put(DIRECTION, DIRECTION_OUT);
 		props.put(TypedEventConstants.TYPED_EVENT_TOPICS, settings.topic);
-		props.put(TypedEventConstants.TYPED_EVENT_FILTER, filter);
+		if (filter != null) {
+			props.put(TypedEventConstants.TYPED_EVENT_FILTER, filter);
+		}
 		this.registration = context.registerService(new String[] { UntypedEventHandler.class.getName(), TypedEventRoute.class.getName() },
 				this, props);
 	}
@@ -104,7 +112,15 @@ public final class OutboundRoute implements UntypedEventHandler, TypedEventRoute
 
 	@Override
 	public void notifyUntyped(String topic, Map<String, Object> event) {
-		if (event == null || event.containsKey(IMPORTED_ID_FIELD)) {
+		if (event == null) {
+			return;
+		}
+		boolean imported = event.containsKey(IMPORTED_ID_FIELD);
+		if (imported && !relayImported) {
+			return;
+		}
+		if (imported && event.containsKey(RELAYED_FIELD)) {
+			drops.drop("relayed before");
 			return;
 		}
 		Map<String, Object> data = settings.fields.filter(event);
@@ -128,6 +144,9 @@ public final class OutboundRoute implements UntypedEventHandler, TypedEventRoute
 			b.channel(settings.channel).contentType("application/json").content(ByteBuffer.wrap(json));
 			if (qos != null) {
 				b.extensionEntry(EXTENSION_QOS, qos);
+			}
+			if (imported) {
+				b.header(RELAYED_ATTRIBUTE, "true");
 			}
 			return b.adapt(CloudEventMessageContextBuilder.class).id(EventIds.next()).type(settings.type).source(source)
 					.time(OffsetDateTime.now(ZoneOffset.UTC)).messageContextBuilder().buildMessage();

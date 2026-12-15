@@ -797,6 +797,23 @@ map, strings back to enums. An `UntypedEventHandler` sees the map with JSON type
 - **Both directions on every node** are fine. An event that came in carries
   `_geckoCloudEventId` and is never sent out again; an event a node sent and receives back is
   dropped. Its id `<bridgeId>~<seq>` lets you detect duplicates and gaps.
+- **Passing imported events on (relay).** An outbound route with `relayImported=true` also
+  forwards what an inbound route delivered, e.g. CloudEvents of a container app from MQTT to the
+  browser over an `sse` instance. It publishes only its own allow-list (map attributes you want
+  to keep, such as `source->origin`, into fields on the inbound route) and marks the event as
+  relayed (`geckorelayed=true`). A relayed event is never relayed a second time, so two nodes
+  that relay in opposite directions do not ping-pong.
+
+  ```json
+  "org.gecko.messaging.typedevent.out~switch-browser": {
+    "messaging.target": "(osgi.messaging.name=browser)",
+    "topic": "org/iwoms/portal/apps/events/switch",
+    "channel": "matter/switch",
+    "cloudevent.type": "org.iwoms.emf.matter.switch",
+    "fields": "endpoint, state, origin",
+    "relayImported": true
+  }
+  ```
 - **What is dropped** (counted per reason in the `TypedEventRoute` service, the first one logged
   as warning): no CloudEvent, another `cloudevent.type`, larger than `maxSize` (64 KiB), invalid
   JSON, a required field missing, a field of the wrong type, and with `strict=true` any field
