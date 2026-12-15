@@ -1,0 +1,26 @@
+Bundle-Name: Gecko Messaging Typed Event Bridge Integration Tests
+Bundle-Description: Tests the Typed Event bridge in a framework with Aries Typed Event and a \
+	messaging instance the tests configure: memory (itest.bndrun), MQTT 5 (itest-mqtt.bndrun) and \
+	AMQP (itest-amqp.bndrun) with the brokers of docker/brokers.sh.
+
+-library: enableOSGi-Test
+
+-buildpath: \
+	osgi.annotation;version=latest,\
+	org.gecko.messaging.api;version=snapshot,\
+	org.gecko.messaging.typedevent;version=snapshot,\
+	org.osgi.framework;version=latest,\
+	org.osgi.service.cm;version=latest,\
+	org.osgi.service.typedevent;version=latest,\
+	org.osgi.util.function;version=latest,\
+	org.osgi.util.promise;version=latest,\
+	org.osgi.util.pushstream;version=latest,\
+	org.osgi.util.tracker;version=latest
+
+-testpath: \
+	assertj-core;version=latest
+
+# a run project: launches only, nothing to publish
+-dependson: org.gecko.messaging.api, org.gecko.messaging.core, org.gecko.messaging.memory, org.gecko.messaging.mqtt, \
+	org.gecko.messaging.amqp, org.gecko.messaging.typedevent
+-releaserepo:

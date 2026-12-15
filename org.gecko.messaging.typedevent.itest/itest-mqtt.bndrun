@@ -1,0 +1,15 @@
+# The Typed Event bridge over MQTT 5; needs the broker of docker/brokers.sh (port 11883).
+-library: enableOSGi-Test
+-include: ${workspace}/cnf/ext/tck-run.bnd
+
+-runrequires: \
+	bnd.identity;id='org.gecko.messaging.typedevent.itest',\
+	bnd.identity;id='org.gecko.messaging.typedevent',\
+	bnd.identity;id='org.gecko.messaging.mqtt',\
+	bnd.identity;id='org.apache.aries.typedevent.bus',\
+	bnd.identity;id='slf4j.simple',\
+	${tck.runrequires}
+
+-runproperties.itest: \
+	itest.instance.pid=org.gecko.messaging.mqtt,\
+	itest.uri=tcp://localhost:11883

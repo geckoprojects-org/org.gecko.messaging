@@ -146,6 +146,7 @@ final class SessionClient implements MessagingSession {
 			Long asked = Extensions.number(ctx.getExtensions().get(EXTENSION_SESSION_LEASE));
 			long lease = asked != null && asked > 0 ? asked : instance.getConfiguration().number("sessionLease", 10_000);
 			SessionClient s = new SessionClient(instance, ctx, lease);
+			ReplyToSupport.checkFeedback(instance, ctx, s.replyChannel);
 			s.start(request, ctx);
 			return s.opened.getPromise();
 		} catch (Exception e) {
@@ -330,7 +331,7 @@ final class SessionClient implements MessagingSession {
 		if (context != null) {
 			b.withContext(context);
 		}
-		return b.channel(channel).correlationId(id).replyTo(null).buildContext();
+		return b.channel(channel).correlationId(id).replyTo(null).header(HEADER_REPLY_EXCHANGE, Boolean.TRUE).buildContext();
 	}
 
 	private void sendControl(String kind) {
@@ -343,7 +344,8 @@ final class SessionClient implements MessagingSession {
 			return;
 		}
 		lastSent = System.nanoTime();
-		MessageContextBuilder b = instance.newBuilder().channel(channel).correlationId(id).header(HEADER_SESSION, kind);
+		MessageContextBuilder b = instance.newBuilder().channel(channel).correlationId(id).header(HEADER_SESSION, kind)
+				.header(HEADER_REPLY_EXCHANGE, Boolean.TRUE);
 		if (credit != null) {
 			b.header(HEADER_SESSION_CREDIT, credit);
 		}

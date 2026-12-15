@@ -28,6 +28,7 @@ import java.time.format.DateTimeParseException;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -189,7 +190,7 @@ public final class CloudEventCodec {
 			data.duplicate().get(bytes);
 			String text = isJson(contentType) || isText(contentType) ? utf8(bytes) : null;
 			comma(b);
-			if (text != null && isJson(contentType) && Json.isValue(text)) {
+			if (text != null && isJson(contentType) && isEmbeddable(text)) {
 				b.append("\"data\":").append(text.strip());
 			} else if (text != null && isText(contentType)) {
 				Json.quote(b, "data");
@@ -226,7 +227,7 @@ public final class CloudEventCodec {
 			if (!CORE.contains(k) && !EXTENSION_CORRELATION_ID.equals(k) && !EXTENSION_REPLY_TO.equals(k)
 					&& !EXTENSION_CONTENT_ENCODING.equals(k) && e.getValue() != null) {
 				Object v = e.getValue();
-				ext.put(k, v instanceof Json.Raw r ? r.text() : v instanceof BigDecimal d ? d.doubleValue() : v);
+				ext.put(k, v instanceof Map || v instanceof List ? Json.write(v) : v instanceof BigDecimal d ? d.doubleValue() : v);
 			}
 		}
 		SimpleCloudEvent ce = new SimpleCloudEvent(str(m.get("id")), str(m.get("source")), str(m.get("type")),
@@ -239,8 +240,8 @@ public final class CloudEventCodec {
 		Object d64 = m.get("data_base64");
 		if (d64 != null) {
 			data = Base64.getDecoder().decode(d64.toString());
-		} else if (d instanceof Json.Raw r) {
-			data = r.text().getBytes(UTF_8);
+		} else if (d instanceof Map || d instanceof List) {
+			data = Json.write(d).getBytes(UTF_8);
 		} else if (d instanceof String s) {
 			data = isJson(str(m.get("datacontenttype"))) ? quoted(s) : s.getBytes(UTF_8);
 		} else if (d != null) {
@@ -250,6 +251,16 @@ public final class CloudEventCodec {
 		}
 		return new Structured(ce, str(m.get("datacontenttype")), str(m.get(EXTENSION_CORRELATION_ID)),
 				str(m.get(EXTENSION_REPLY_TO)), str(m.get(EXTENSION_CONTENT_ENCODING)), data);
+	}
+
+	/** JSON data that fits into the envelope, which is one level more. */
+	private static boolean isEmbeddable(String text) {
+		try {
+			Json.parse(text, Json.MAX_DEPTH - 1);
+			return true;
+		} catch (IllegalArgumentException e) {
+			return false;
+		}
 	}
 
 	private static byte[] quoted(String s) {

@@ -55,6 +55,7 @@ import org.gecko.messaging.api.replyto.ReplyToPublisher;
 import org.gecko.messaging.api.runtime.ConnectionEvent;
 import org.gecko.messaging.api.runtime.ConnectionListener;
 import org.gecko.messaging.api.runtime.ConnectionState;
+import org.gecko.messaging.core.memory.InMemoryBroker;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.ServiceReference;
 import org.osgi.util.promise.Promise;
@@ -169,6 +170,20 @@ public abstract class AbstractMessagingInstance {
 	 * @param features the features this instance supports with this configuration
 	 */
 	protected AbstractMessagingInstance(String protocol, MessagingConfiguration config, Collection<String> features) {
+		this(protocol, config, features, List.of());
+	}
+
+	/**
+	 * Creates the instance of a protocol that cannot offer everything the CloudEvents envelope
+	 * would add, such as a publish-only one that can never receive a reply.
+	 *
+	 * @param protocol the protocol name, e.g. {@code sse}
+	 * @param config the configuration
+	 * @param features the features this instance supports with this configuration
+	 * @param withheld features never announced, even when the envelope would carry them
+	 */
+	protected AbstractMessagingInstance(String protocol, MessagingConfiguration config, Collection<String> features,
+			Collection<String> withheld) {
 		this.protocol = requireNonNull(protocol);
 		this.config = requireNonNull(config);
 		// before any thread exists: a store that cannot be read fails the instance here
@@ -186,6 +201,7 @@ public abstract class AbstractMessagingInstance {
 			// sessions are built of these: generated channels, correlation and control headers
 			f.add(FEATURE_REPLY_TO_SESSION);
 		}
+		f.removeAll(withheld);
 		this.features = new Features(f);
 		String name = config.name();
 		this.scheduler = new ScheduledThreadPoolExecutor(1, threads("msg-" + name + "-scheduler"));
@@ -464,6 +480,20 @@ public abstract class AbstractMessagingInstance {
 	 */
 	protected String createReplyChannel() {
 		return config.replyChannelPrefix(DEFAULT_REPLY_CHANNEL_PREFIX + config.clientId()) + "/" + UUID.randomUUID();
+	}
+
+	/**
+	 * Tells whether a subscription to one channel receives what is published to another, by the
+	 * matching rules of the protocol (§4.2). Reply-to uses it to refuse settings that would feed
+	 * back. The default matches MQTT-style: separator {@code /}, {@code +} one level, {@code #} the
+	 * rest; without wildcards it is equality.
+	 *
+	 * @param subscription the channel subscribed to, may contain wildcards
+	 * @param channel the channel published to
+	 * @return {@code true} if the subscription receives messages published to the channel
+	 */
+	protected boolean channelMatches(String subscription, String channel) {
+		return InMemoryBroker.matches(subscription, channel);
 	}
 
 	/**

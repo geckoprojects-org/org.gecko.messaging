@@ -79,3 +79,20 @@ org.eclipse.fennec.bnd:org.eclipse.fennec.jacoco.bnd.library:0.0.9
 org.eclipse.fennec.bnd:org.eclipse.fennec.osgitest.bnd.library:0.0.9
 
 org.bndtools:org.bndtools.templates.osgi:${bndversion}
+
+# --- Typed Event Service 1.1 (org.gecko.messaging.typedevent): the API, and Aries for the tests;
+# release candidates until OSGi and Aries release 1.1 ---
+org.osgi:org.osgi.service.typedevent:1.1.0-RC1
+org.apache.aries.typedevent:org.apache.aries.typedevent.bus:1.1.0-RC1
+org.apache.aries.component-dsl:org.apache.aries.component-dsl.component-dsl:1.2.2
+
+# --- JSON of the CloudEvents envelope and of event data (org.gecko.messaging.core) ---
+com.grack:nanojson:1.10
+
+# --- Server-Sent Events binding (org.gecko.messaging.sse): Jakarta Servlet Whiteboard; Felix HTTP
+# with Jetty 12 for the tests ---
+jakarta.servlet:jakarta.servlet-api:6.0.0
+org.osgi:org.osgi.service.servlet:2.0.0
+org.apache.felix:org.apache.felix.http.jetty12:2.0.10
+org.apache.felix:org.apache.felix.http.servlet-api:6.1.0
+org.apache.felix:org.apache.felix.http.wrappers:6.1.0

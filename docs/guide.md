@@ -18,9 +18,11 @@ Contents
 9. [Duplex sessions](#9-duplex-sessions)
 10. [Flow.Publisher](#10-flowpublisher)
 11. [CloudEvents](#11-cloudevents)
-12. [Connection state and monitoring](#12-connection-state-and-monitoring)
-13. [Security defaults and how to open them](#13-security-defaults-and-how-to-open-them)
-14. [Troubleshooting](#14-troubleshooting)
+12. [Typed Events across frameworks](#12-typed-events-across-frameworks)
+13. [Events to the browser (SSE)](#13-events-to-the-browser-sse)
+14. [Connection state and monitoring](#14-connection-state-and-monitoring)
+15. [Security defaults and how to open them](#15-security-defaults-and-how-to-open-them)
+16. [Troubleshooting](#16-troubleshooting)
 
 ---
 
@@ -78,6 +80,7 @@ Each binding is a DS component with a factory PID and `configurationPolicy = REQ
 | AMQP 0-9-1 | `org.gecko.messaging.amqp` | `amqp://user@host:5672/vhost`, `amqps://…` |
 | WebSocket | `org.gecko.messaging.websocket` | `ws://host:port/base`, `wss://…` |
 | In memory | `org.gecko.messaging.memory` | `memory://<broker>` (optional, default `default`) |
+| Server-Sent Events (publish only, section 13) | `org.gecko.messaging.sse` | — (`basePath` in the HTTP Whiteboard) |
 | WebSocket hub (server, not an instance) | `org.gecko.messaging.websocket.hub` | — |
 
 With the Configurator:
@@ -264,6 +267,8 @@ a subtree and nothing beside it (not `app/replies-admin`).
 
 The hub has no authentication. Use it on trusted networks only.
 
+The keys of `sse` are in section 13.
+
 ### 3.9 Extensions per message, subscription or request
 
 Set with `builder.extensionEntry(key, value)`.
@@ -342,8 +347,13 @@ stream.forEach(m -> handle(m.getContext().getChannel(), m.payload()));
 - The broker subscription is made when a terminal operation (`forEach`, …) connects. If the
   instance is connected, it is in place when that call returns.
 - It survives reconnects until you close the stream. Connection changes are no stream events;
-  use a `ConnectionListener` (section 12).
+  use a `ConnectionListener` (section 14).
 - Wildcards: `+`/`#` on MQTT and memory, `*`/`#` with `.` on AMQP, none on WebSocket.
+- **You receive your own messages.** An instance that publishes to a channel it subscribed
+  receives the message too, like every other subscriber. This is intended: two components that
+  share an instance reach each other this way. If you subscribe and publish again in reaction,
+  make sure what you publish does not land on a channel you subscribed, or mark it and filter it
+  out; otherwise you build a loop.
 - **Queues** (competing consumers): publisher and subscriber both set
   `EXTENSION_CHANNEL_TYPE = CHANNEL_TYPE_QUEUE`. On MQTT this is a shared subscription
   (`$share/<sharedGroup>/…`).
@@ -416,7 +426,7 @@ MessageContext video = builder.channel("cam/1/video")
 
 With `groupHeader`, `DISCARD_OLDEST` drops whole groups, so nothing reaches the stream without
 its key frame. `SubscriptionDTO.blockedMillis` and `droppedMessages` show a subscriber that
-cannot keep up (section 12).
+cannot keep up (section 14).
 
 ---
 
@@ -487,6 +497,24 @@ a `replyToAllowed` prefix. By default that is `osgi/messaging/reply/` and the su
 `ReplyToSubscriptionDTO.refusedRequests`. If callers use fixed reply channels (`calc.replies`),
 list them on the responder: `replyToAllowed = "calc.replies"`. A handler's own `replyChannel`
 property is not checked; you configured it yourself.
+
+### 8.4 No feedback
+
+The responder never answers itself. Request and reply channels must not overlap:
+
+- A handler whose request channel receives its `replyChannel` (equal, or by a wildcard such as
+  `calc/#` with `calc/replies`), its session channels or the generated reply channels
+  (`osgi/messaging/reply/…`) is **not bound**; the log says why.
+- A request whose reply-to channel is the handler's request channel is not handled
+  (`refusedRequests`).
+- `publishWithReply`, `publishWithReplyMany` and `openSession` fail with `MessagingException` if
+  the reply channel is the request channel.
+- Every response carries the header `replyexchange=true`, also one you build yourself. A handler
+  never takes such a message as a request, so two handlers whose reply channels are each other's
+  request channels do not play ping-pong. To chain handlers, send a new request from the first
+  one; a response is never a request.
+
+There is no switch to allow feedback. Use two channels.
 
 ---
 
@@ -673,7 +701,7 @@ exceptions for internals.
 ### 9.6 Monitoring sessions
 
 `ReplyToSubscriptionDTO.session` marks a session handler, and `openSessions` counts its open
-sessions (section 12).
+sessions (section 14).
 
 ---
 
@@ -722,7 +750,159 @@ That is how mqtt3 and websocket get request/response and sessions.
 
 ---
 
-## 12 Connection state and monitoring
+## 12 Typed Events across frameworks
+
+Bundle `org.gecko.messaging.typedevent` (§13.8) carries OSGi Typed Events over a messaging
+instance. Applications keep publishing and handling typed events; routes decide what leaves and
+what enters the framework. **Without a route nothing is forwarded**, and a route forwards only the
+fields of its allow-list.
+
+The instance must announce `cloudEvents` (`cloudEvents=structured` or `binary`). The runtime
+needs a Typed Event 1.1 implementation, e.g. Aries Typed Event 1.1 (tested with 1.1.0-RC1).
+
+**Outbound: a topic goes out.** Example: the installation events of an app store.
+
+```json
+"org.gecko.messaging.typedevent.out~installation": {
+  "messaging.target": "(osgi.messaging.name=main)",
+  "topic": "org/iwoms/portal/apps/installation",
+  "channel": "events/apps/installation",
+  "cloudevent.type": "org.iwoms.portal.apps.installation",
+  "fields": "installation, packageId, version, kind, phase, step, done, total, keepData, failedPhase, reason, rolledBack",
+  "fields.required": "installation, phase"
+}
+```
+
+**Inbound: a channel comes in.** The other node configures the same route the other way round:
+
+```json
+"org.gecko.messaging.typedevent.in~installation": {
+  "messaging.target": "(osgi.messaging.name=main)",
+  "channel": "events/apps/installation",
+  "topic": "org/iwoms/portal/apps/installation",
+  "cloudevent.type": "org.iwoms.portal.apps.installation",
+  "fields": "installation, packageId, version, kind, phase, step, done, total, keepData, failedPhase, reason, rolledBack",
+  "fields.required": "installation, phase",
+  "fields.types": "step:long, total:long, keepData:boolean",
+  "cloudevent.attributes": "source->origin"
+}
+```
+
+A `TypedEventHandler<InstallationEvent>` on the topic receives the DTO: the bus converts the
+map, strings back to enums. An `UntypedEventHandler` sees the map with JSON types (`Long`,
+`Double`, `String`, `Boolean`, maps and lists).
+
+- **One topic per event type.** Put the state into a field (`phase`) rather than into the topic.
+  Routes have no wildcards; local handlers select with `event.filter=(phase=ACTIVE)`.
+- **Both directions on every node** are fine. An event that came in carries
+  `_geckoCloudEventId` and is never sent out again; an event a node sent and receives back is
+  dropped. Its id `<bridgeId>~<seq>` lets you detect duplicates and gaps.
+- **What is dropped** (counted per reason in the `TypedEventRoute` service, the first one logged
+  as warning): no CloudEvent, another `cloudevent.type`, larger than `maxSize` (64 KiB), invalid
+  JSON, a required field missing, a field of the wrong type, and with `strict=true` any field
+  outside the allow-list. Without `strict` such fields are removed.
+- **No buffer.** Events published while the instance is not connected are dropped and counted.
+  Use QoS 1 (`qos`) on the outbound route for at-least-once delivery where the instance allows it.
+- Never put credentials into events; the allow-list decides what leaves, nothing else checks it.
+
+---
+
+## 13 Events to the browser (SSE)
+
+Bundle `org.gecko.messaging.sse` (§13.9) is a messaging instance that only publishes: every
+browser that has a channel's path open receives what is published there, as a Server-Sent Event.
+It registers a servlet in the Jakarta Servlet Whiteboard, so the runtime needs an HTTP
+implementation (e.g. Felix HTTP Jetty 12). Browsers cannot send anything.
+
+```json
+"org.gecko.messaging.sse~browser": {
+  "osgi.messaging.name": "browser",
+  "osgi.http.whiteboard.target": "(id=portalHttp)",
+  "basePath": "/apps/appstore",
+  "authorization": "gateway"
+}
+```
+
+Any publisher of the instance writes to the browsers; most often an outbound route of the Typed
+Event bridge (section 12) with `"messaging.target": "(osgi.messaging.name=browser)"` and
+`"channel": "events"`. The browser then reads `GET /apps/appstore/events`. With
+`osgi.http.whiteboard.context.select` the servlet goes into another servlet context, whose path
+comes before `basePath` (e.g. a context on `/api` gives `/api/apps/appstore/events`). A path
+below another servlet context, such as the base of a Jakarta REST whiteboard application, belongs
+to that context: an `sse` servlet in the default context is not reached there. Keep `basePath`
+outside such paths.
+
+Each message is one event: `id` the CloudEvent id, `event` the CloudEvent type, `data` the whole
+CloudEvent as JSON. The fields of a bridge event are in `data.data`.
+
+```
+id: 3f2a…c1~42
+event: org.iwoms.portal.apps.installation
+data: {"specversion":"1.0","id":"3f2a…c1~42","source":"…","type":"org.iwoms.portal.apps.installation","time":"…","datacontenttype":"application/json","data":{"installation":"i-7","phase":"ACTIVE"}}
+
+```
+
+**Who may read.** By default (`authorization=authorizer`) every request needs an
+`SseAuthorizer` service; while none is bound, the instance answers `503`:
+
+```java
+@Component(property = "realm=portal")
+public class PortalAuthorizer implements SseAuthorizer {
+    @Override
+    public boolean authorize(String instance, String channel, HttpServletRequest request) {
+        return tokens.isValid(request.getHeader("Authorization"));
+    }
+}
+```
+
+Select it with `"authorizer.target": "(realm=portal)"`. With a gateway in front that already
+checks every request (Caddy `forward_auth`, APISIX), set `authorization=gateway`. **Then the
+HTTP runtime must be reachable through the gateway only**, for example bound to `localhost`
+(`org.apache.felix.http.host=localhost`); otherwise anyone who reaches the port reads the events.
+
+**In the browser.** `EventSource` cannot send an `Authorization` header. Use cookies the gateway
+or the authorizer checks, or a `fetch` stream:
+
+```js
+const res = await fetch('/apps/appstore/events', { headers: { Authorization: `Bearer ${token}` } });
+const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+let buf = '';
+for (;;) {
+  const { value, done } = await reader.read();
+  if (done) break;                       // closed: reconnect after a pause, then reload the state
+  buf += value;
+  let end;
+  while ((end = buf.indexOf('\n\n')) >= 0) {
+    const frame = buf.slice(0, end); buf = buf.slice(end + 2);
+    const data = frame.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n');
+    if (data) handle(JSON.parse(data));  // the CloudEvent; heartbeats (":") have no data
+  }
+}
+```
+
+- **No replay.** A browser receives what is published while it is connected. After a reconnect,
+  load the current state through the application's API. `Last-Event-ID` is ignored.
+- **Six connections per origin** under HTTP/1.1, shared by all tabs. Hold the stream in one tab
+  and pass events on with `BroadcastChannel`, or serve over HTTP/2.
+- **Heartbeat** every 20 s (`heartbeat`) on a silent stream keeps proxies from closing it and
+  lets the instance notice browsers that are gone.
+- **Slow browsers are closed** when `maxQueuedFrames` (64) frames wait for them; the publisher is
+  never held up. A proxy in front must not buffer the stream (`X-Accel-Buffering: no` is set).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `basePath` | required | path below which the channels lie |
+| `authorization` | `authorizer` | `authorizer` or `gateway` |
+| `authorizer.target` | none | filter selecting the `SseAuthorizer` |
+| `osgi.http.whiteboard.target`, `osgi.http.whiteboard.context.select` | none | passed to the servlet |
+| `heartbeat` | `20` | s |
+| `maxConnections` | `64` | open streams, then `503` |
+| `maxQueuedFrames` | `64` | frames waiting per browser, then it is closed |
+| `maxMessageSize` | `1048576` | bytes, checked before publishing |
+
+---
+
+## 14 Connection state and monitoring
 
 **Connection events.** Register a `ConnectionListener` service. With `@MessagingTarget` it hears
 the selected instances, without it all of them. It is told the current state when it registers.
@@ -757,7 +937,7 @@ responder does not allow (section 8.3).
 
 ---
 
-## 13 Security defaults and how to open them
+## 15 Security defaults and how to open them
 
 Everything is safe without configuration. Each row says what you give up when you open it.
 
@@ -767,23 +947,35 @@ Everything is safe without configuration. Each row says what you give up when yo
 | Session messages only to the same channels | `sessionChannelAllowed`, extension per session, `*` for any | a forged `accept` directs the requester's messages anywhere |
 | Remote failures carry no details | — (use `SessionEndedException` for reasons meant for the other side) | — |
 | CloudEvents instances take CloudEvents only | `cloudEvents.acceptPlain=true` | messages without attributes reach code that expects them |
+| Reply-to never feeds back: overlapping request and reply channels refused, responses never handled as requests | — (fixed) | — |
+| Typed Event bridge forwards nothing without a route, only allow-listed fields, at most 64 KiB | routes, `fields`, `maxSize` | — |
 | Bounded buffers, sizes, sessions, in-flight requests | raise `bufferSize`, `bufferBytes`, `maxMessageSize`, `maxSessions` | memory use a remote party controls |
 | A message re-queued at most once, only on queues | — (fixed) | — |
 | Reconnect gives up after 100 failed attempts in a row | `reconnectMaxAttempts`, `0` for never | an instance that can never reach its broker again (moved, decommissioned, wrong credentials that are not refused as such) keeps connecting unnoticed |
 | Broker certificate and host name always checked | `tls.truststore` for a private CA | — (no switch to turn it off) |
 | Passwords never in service properties, DTOs or logs | use `.password`, `.tls.*.password` | — |
 | Warning on credentials over a plain scheme | use `ssl://`, `wss://`, `amqps://` | — |
+| SSE streams only with an `SseAuthorizer` (`503` without one), bounded connections and queues | `authorization=gateway` | anyone who reaches the HTTP runtime without the gateway reads the events |
 | WebSocket hub on `localhost`, `Origin` checked | `host`, `allowedOrigins` | the hub has no authentication |
 
 ---
 
-## 14 Troubleshooting
+## 16 Troubleshooting
 
 | Symptom | Cause and remedy |
 |---|---|
 | `FeatureNotSupportedException` naming a feature | The instance does not announce it, see §13.1. Use another binding, or `cloudEvents=structured` for headers, reply-to and sessions on mqtt3 and websocket. |
 | Publish fails with `MessagingException` while starting | Not connected yet. Wait for `CONNECTED` (`ConnectionListener`) or set `publishAwaitConnection`. |
 | Requests time out, the responder logs nothing (only at FINE) | The reply channel is not allowed: `refusedRequests` grows. Add its prefix to `replyToAllowed` on the responder. |
+| Reply-to handler not bound, log "its responses would come back as requests" | Its request channel receives its `replyChannel`, its session channels or `osgi/messaging/reply/…` (often a wildcard such as `#`). Use separate channels (section 8.4). |
+| `refusedRequests` grows although the reply channel is allowed | Responses arrive on the request channel (`replyexchange=true`) or requests name the request channel as reply-to. Separate the channels (section 8.4). |
+| `MessagingException` "receives the request itself" | The request names its own channel as reply-to. Use another reply channel. |
+| Typed Event route has no `TypedEventRoute` service | Its configuration is incomplete (no `fields`, a wildcard, an invalid filter) or the instance does not announce `cloudEvents`; the log of SCR says which. |
+| Typed events do not arrive on the other node | Check `getDropped()` of the inbound route: often another `cloudevent.type` or a missing required field. |
+| SSE request answered `503` | No `SseAuthorizer` bound (check `authorizer.target`), or `maxConnections` streams are open. |
+| SSE request answered `403` | The `SseAuthorizer` refused it or threw (logged as warning). |
+| SSE request answered `404` | No servlet at that path: `basePath`, the servlet context (`osgi.http.whiteboard.context.select`) or `osgi.http.whiteboard.target` do not match. Or another servlet context owns the path: a context with a longer matching path (e.g. a Jakarta REST whiteboard application on `/apps`) wins over the default context, and its servlets never see `basePath`. Choose a `basePath` outside such applications (e.g. `/events/apps`), or select their context. |
+| Browser receives events only in bursts or not at all | A proxy buffers the stream. Turn buffering off for the path (nginx honours `X-Accel-Buffering: no`). |
 | `openSession` times out | As above for the reply channel R, or no handler bound on the channel (check `osgi.messaging.target`). |
 | Session fails with "named a channel that is not allowed" | The responder's C is not in the requester's `sessionChannelAllowed`. Add the handler's `sessionChannelPrefix` (with `/`) there or as the extension. |
 | `MessagingException` "The responder failed" | The handler threw. The details are in the responder's log. |

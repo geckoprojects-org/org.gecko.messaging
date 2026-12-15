@@ -1,0 +1,17 @@
+# The Typed Event bridge over AMQP 0-9-1; needs the broker of docker/brokers.sh (port 15675).
+-library: enableOSGi-Test
+-include: ${workspace}/cnf/ext/tck-run.bnd
+
+-runrequires: \
+	bnd.identity;id='org.gecko.messaging.typedevent.itest',\
+	bnd.identity;id='org.gecko.messaging.typedevent',\
+	bnd.identity;id='org.gecko.messaging.amqp',\
+	bnd.identity;id='org.apache.aries.typedevent.bus',\
+	bnd.identity;id='slf4j.simple',\
+	${tck.runrequires}
+
+-runproperties.itest: \
+	itest.instance.pid=org.gecko.messaging.amqp,\
+	itest.uri=amqp://localhost:15675,\
+	itest.username=tck,\
+	itest.password=tck

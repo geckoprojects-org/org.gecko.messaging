@@ -1,0 +1,15 @@
+# The Typed Event bridge against the in-memory implementation: no broker needed.
+-library: enableOSGi-Test
+-include: ${workspace}/cnf/ext/tck-run.bnd
+
+-runrequires: \
+	bnd.identity;id='org.gecko.messaging.typedevent.itest',\
+	bnd.identity;id='org.gecko.messaging.typedevent',\
+	bnd.identity;id='org.gecko.messaging.memory',\
+	bnd.identity;id='org.apache.aries.typedevent.bus',\
+	bnd.identity;id='slf4j.simple',\
+	${tck.runrequires}
+
+-runproperties.itest: \
+	itest.instance.pid=org.gecko.messaging.memory,\
+	itest.uri=memory://bridge

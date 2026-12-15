@@ -18,12 +18,14 @@ import static org.gecko.messaging.api.MessagingConstants.FEATURE_REPLY_TO_MANY;
 import static org.gecko.messaging.api.MessagingConstants.FEATURE_REPLY_TO_SESSION;
 import static org.gecko.messaging.api.MessagingConstants.HEADER_REPLY_COMPLETE;
 import static org.gecko.messaging.api.MessagingConstants.HEADER_REPLY_ERROR;
+import static org.gecko.messaging.api.MessagingConstants.HEADER_REPLY_EXCHANGE;
 import static org.gecko.messaging.api.MessagingConstants.MESSAGING_TARGET_PROPERTY;
 import static org.gecko.messaging.api.replyto.ReplyToSubscriptionConstants.*;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -31,6 +33,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.gecko.messaging.api.Message;
+import org.gecko.messaging.api.MessageContext;
 import org.gecko.messaging.api.MessageContextBuilder;
 import org.gecko.messaging.api.dto.ReplyToSubscriptionDTO;
 import org.gecko.messaging.api.replyto.ReplyToManySubscriptionHandler;
@@ -163,6 +166,12 @@ final class ReplyToWhiteboard {
 			LOG.warning(() -> "Messaging instance " + instance.getName() + " has no duplex sessions; handler " + reference + " not bound");
 			return null;
 		}
+		String feedback = feedback(b);
+		if (feedback != null) {
+			LOG.warning(() -> "Reply-to handler " + reference + " not bound on " + instance.getName() + ": its request channel receives "
+					+ feedback + ", its responses would come back as requests");
+			return null;
+		}
 		SimpleMessageContextBuilder ctx = new SimpleMessageContextBuilder().channel(channel, b.channelExtension);
 		String type = string(reference, REPLY_TO_SUBSCRIPTION_CHANNEL_TYPE_PROPERTY);
 		if (type != null) {
@@ -210,6 +219,50 @@ final class ReplyToWhiteboard {
 		return b;
 	}
 
+	/**
+	 * A handler whose request channel receives what the instance sends in its exchanges would take
+	 * its own responses, or those of others, as requests.
+	 *
+	 * @return what the request channel would receive, {@code null} if nothing
+	 */
+	private String feedback(Binding b) {
+		if (b.channelExtension != null) {
+			// an exchange and routing key of its own: responses go to the topic exchange
+			return null;
+		}
+		if (b.replyChannel != null && instance.channelMatches(b.channel, b.replyChannel)) {
+			return "its reply channel " + b.replyChannel;
+		}
+		if (b.session && b.sessionChannelPrefix != null && instance.channelMatches(b.channel, b.sessionChannelPrefix + "/" + UUID.randomUUID())) {
+			return "the channels of its sessions";
+		}
+		if (instance.channelMatches(b.channel, instance.createReplyChannel())) {
+			return "the generated reply channels";
+		}
+		return null;
+	}
+
+	/**
+	 * @return the message, marked as part of an exchange ({@code replyexchange=true}); itself if
+	 *         it is already
+	 */
+	static Message marked(AbstractMessagingInstance instance, Message message) {
+		MessageContext context = message.getContext();
+		if (context != null && isExchange(context)) {
+			return message;
+		}
+		MessageContextBuilder b = instance.newBuilder();
+		if (context != null) {
+			b.withContext(context);
+		}
+		return b.header(HEADER_REPLY_EXCHANGE, Boolean.TRUE).content(message.payload()).buildMessage();
+	}
+
+	/** @return {@code true} if the message belongs to an exchange and is no request */
+	static boolean isExchange(MessageContext context) {
+		return Boolean.TRUE.equals(Extensions.bool(context.getHeaders().get(HEADER_REPLY_EXCHANGE)));
+	}
+
 	private void unbind(Binding b) {
 		bindings.remove(b.reference);
 		for (SessionResponder s : List.copyOf(b.sessions)) {
@@ -222,11 +275,23 @@ final class ReplyToWhiteboard {
 	}
 
 	private void handle(Binding b, Message request) {
+		if (isExchange(request.getContext())) {
+			// a response or a session message that reached the request channel: never a request
+			b.refused.incrementAndGet();
+			LOG.fine(() -> "Ignoring a message of an exchange on the request channel of " + b.reference);
+			return;
+		}
 		String requested = request.getContext().getReplyToChannel();
 		if (requested != null && !instance.getConfiguration().replyToAllowed(requested)) {
 			// not handled at all: the handler's side effects belong to an answered request
 			b.refused.incrementAndGet();
 			LOG.fine(() -> "Refusing a request on " + b.reference + ": its reply-to channel is not allowed");
+			return;
+		}
+		if (requested != null && b.channelExtension == null && instance.channelMatches(b.channel, requested)) {
+			// the response would come back as a request
+			b.refused.incrementAndGet();
+			LOG.fine(() -> "Refusing a request on " + b.reference + ": its reply-to channel is the request channel");
 			return;
 		}
 		String reply = requested != null ? requested : b.replyChannel;
@@ -252,7 +317,7 @@ final class ReplyToWhiteboard {
 				// room, and a response that fails ends the stream. Never on the thread of the
 				// protocol: a synchronous stream pushes in the thread that connects it and would
 				// wait there for the window, which that very thread frees.
-				instance.workers().execute(() -> instance.publish(responses, null).onSuccess(n -> {
+				instance.workers().execute(() -> instance.publish(responses.map(m -> marked(instance, m)), null).onSuccess(n -> {
 					MessageContextBuilder end = responseBuilder(request, reply).header(HEADER_REPLY_COMPLETE, Boolean.TRUE);
 					instance.publish(end.buildMessage(), null);
 				}).onFailure(t -> {
@@ -275,7 +340,7 @@ final class ReplyToWhiteboard {
 					return;
 				}
 				if (response != null && reply != null) {
-					instance.publish(response, null).onFailure(
+					instance.publish(marked(instance, response), null).onFailure(
 							t -> LOG.log(Level.WARNING, "Could not publish the response of " + b.reference, t));
 				}
 			}
@@ -285,7 +350,7 @@ final class ReplyToWhiteboard {
 	}
 
 	private MessageContextBuilder responseBuilder(Message request, String reply) {
-		MessageContextBuilder builder = instance.newBuilder();
+		MessageContextBuilder builder = instance.newBuilder().header(HEADER_REPLY_EXCHANGE, Boolean.TRUE);
 		if (reply != null) {
 			instance.configureResponse(builder, request.getContext(), reply);
 		}

@@ -560,6 +560,12 @@ Rules:
   cancellation, fatal connect failure, a failing consumer); it is closed normally when the
   instance stops.
 - Messages of one subscription are delivered in the order received.
+- **Own publications (echo).** An instance receives what it publishes to a channel it has
+  subscribed itself, like any other subscriber; publisher and subscriber are not told apart. This
+  is defined behaviour, not a loop: two components of one framework sharing an instance reach each
+  other only so, and MQTT (`noLocal` off) and AMQP (every bound queue) behave alike. An
+  implementation MUST NOT suppress it. Nothing is published again because of it; feedback arises
+  only where something publishes in reaction to a received message (§9.8).
 - A message the instance cannot decode (e.g. an invalid CloudEvent) is dropped, rejected without
   re-queue and logged without stack trace.
 
@@ -703,12 +709,13 @@ Registered when `replyTo` is announced.
 | `publishWithReply(Message[, MessageContext])` | `Promise<Message>` with the first response; fails with `TimeoutException` after the reply timeout, and with `MessagingException` at once on a response carrying `replyerror`. Every failure goes through the promise. |
 | `publishWithReplyMany(Message[, MessageContext])` | `PushStream<Message>`; requires `replyToMany` (`FeatureNotSupportedException` thrown at once). The request is published when the stream is connected. The stream ends with the response carrying header `replycomplete=true` (not part of the stream) or when the consumer closes it; it fails with `MessagingException` if that response also carries `replyerror`, and with `TimeoutException` if no response arrives within the timeout since the request or the previous response while the consumer is not behind. |
 
-Reply headers (`MessagingConstants`, both valid CloudEvents extension names):
+Reply headers (`MessagingConstants`, all valid CloudEvents extension names):
 
 | Constant | Header | Value | Meaning |
 |---|---|---|---|
 | `HEADER_REPLY_COMPLETE` | `replycomplete` | `true` | Last, empty response of a response stream. |
 | `HEADER_REPLY_ERROR` | `replyerror` | short reason | The exchange ended with a failure of the responder. |
+| `HEADER_REPLY_EXCHANGE` | `replyexchange` | `true` | Every message of an exchange except its request: responses, session messages and session control messages (§9.8). |
 
 The requester's `MessagingException` reads `The responder failed: <reason>`, the remote reason cut
 to 64 characters without control characters.
@@ -725,6 +732,10 @@ Rules:
   (`MessagingException` otherwise). A second request with a correlation id that is still waiting
   fails with `MessagingException`.
 - Timeout: `osgi.messaging.replyTo.timeout` if positive, else configuration `replyTimeout`.
+- A request whose reply channel receives the request itself (equal to, or as a wildcard
+  matching, its channel; without channel extension) fails with `MessagingException` before
+  anything is sent (§9.8). A message on the reply channel that names a reply-to channel is a
+  request, not a response, and is not taken.
 - A response stream is buffered like a subscription stream (§7, §8): `bufferSize`, `bufferBytes`,
   `queuePolicy` and `groupHeader` of the request's extensions, bounded by the instance's; invalid
   settings throw at once. The settings are not sent with the request. Each request has a buffer of
@@ -764,7 +775,11 @@ Rules:
 
 - A handler without target or channel property MUST NOT be bound. A many-handler is not bound on
   an instance without `replyToMany` (logged). A handler whose subscription fails the feature check
-  is not bound.
+  is not bound. A handler whose request channel receives its own `replyChannel`, the channels of
+  its sessions or the generated reply channels is not bound (logged, §9.8).
+- Every message the whiteboard sends carries `replyexchange=true`, also a response the handler
+  built without the builder it was given. A received message with it is not handled and counted
+  in `refusedRequests`.
 - Per request, the handler gets a builder already set to reply channel and the request's
   correlation id (a fresh one per response for many-handlers). A single response is published if
   non-null; a many-stream is published as a stream publish (§6.1: pulled only while the send
@@ -903,6 +918,40 @@ nothing is shown without its group start.
 
 `ReplyToSubscriptionDTO.session` and `openSessions` show a handler's sessions. TCK:
 `SessionTest`; load profile `aVideoStreamWithCommands` (§15.6).
+
+### 9.8 Feedback
+
+Reply-to is the only place where the implementation publishes in reaction to a received message.
+If a request channel receives what is sent in reply, a response comes back as a request and is
+answered again, without end, or a requester takes its own request as the response. The
+implementation MUST NOT feed back by itself, whatever the configuration; there is no setting to
+allow it. A channel meant for requests and responses at once is two channels.
+
+| Case | Rule |
+|---|---|
+| Handler's `replyChannel` received by its request channel (equal, or matched by a wildcard) | not bound, logged |
+| Session channels (`sessionChannelPrefix` + `/…`) or generated reply channels received by the request channel | not bound, logged |
+| Request whose reply-to channel is received by the request channel of the handler | not handled, counted in `refusedRequests` |
+| Received message with `replyexchange=true` on a request channel | not handled, counted in `refusedRequests` |
+| Requester: reply channel receives the request itself | `MessagingException` before sending (`publishWithReply` through the promise, `publishWithReplyMany` and `openSession` as their failure) |
+| Requester: message on the reply channel naming a reply-to channel | not taken as response |
+
+Matching follows the wildcard rules of the binding (§4.2: `+`/`#` with `/`, AMQP `*`/`#` with
+`.`); without wildcards it is equality. A request channel with a channel extension (AMQP exchange
+and routing key) is not checked statically: responses go to the topic exchange.
+
+The marker `replyexchange=true` covers what the static checks cannot see, e.g. two handlers whose
+reply channels are each other's request channels, or responders on other nodes. It is set on
+every response, error response and end of a response stream, and on every data and control
+message of a duplex session in both directions; only the request and the session's `open` lack
+it. Consequence: a response is never a request, also not for a handler on another node — a chain
+of handlers forwards with an explicit request, not with a response. Responses of foreign
+responders without the marker are still taken by the requester; the requester does not require
+it.
+
+Echo of own publications (§7) is not feedback and stays as it is. Feedback built by applications
+that subscribe and publish again is theirs to avoid; the user guide shows how, and the Typed Event
+bridge (GitHub #43) marks what it imported.
 
 ---
 
@@ -1066,29 +1115,30 @@ configuration, building on `org.gecko.messaging.core`.
 ### 13.1 Feature Matrix
 
 `●` announced, `○` announced only with `cloudEvents=structured`, `—` not announced. With
-`cloudEvents=binary` (memory, mqtt, amqp only) the column changes only in `cloudEvents`.
+`cloudEvents=binary` (memory, mqtt, amqp only) the column changes only in `cloudEvents`. `sse`
+is publish-only and always structured (§13.9).
 
-| Feature | memory | mqtt | mqtt3 | amqp | websocket |
-|---|---|---|---|---|---|
-| `publishSubscribe` | ● | ● | ● | ● | ● |
-| `pointToPoint` | ● | ● | ● | ● | — |
-| `wildcard` | ● | ● | ● | ● | — |
-| `channelExtension` | ● | — | — | ● | — |
-| `contentType` | ● | ● | ○ | ● | ○ |
-| `headers` | ● | ● | ○ | ● | ○ |
-| `qos` | ● | ● | ● | ● (0, 1) | — |
-| `timeToLive` | ● | ● | — | ● | — |
-| `retain` | ● | ● | ● | — | — |
-| `autoCreate` | ● | ● | ● | ● | ● |
-| `durable` | ● | — | — | ● | — |
-| `acknowledge` | ● | ● | ● | ● | — |
-| `replyTo` | ● | ● | ○ | ● | ○ |
-| `replyToMany` | ● | ● | ○ | ● | ○ |
-| `replyToSubscription` | ● | ● | ○ | ● | ○ |
-| `replyToSession` | ● | ● | ○ | ● | ○ |
-| `generateCorrelationId` | ● | ● | ○ | ● | ○ |
-| `generateReplyChannel` | ● | ● | ○ | ● | ○ |
-| `cloudEvents` | binary/structured | binary/structured | structured | binary/structured | structured |
+| Feature | memory | mqtt | mqtt3 | amqp | websocket | sse |
+|---|---|---|---|---|---|---|
+| `publishSubscribe` | ● | ● | ● | ● | ● | ● (publish) |
+| `pointToPoint` | ● | ● | ● | ● | — | — |
+| `wildcard` | ● | ● | ● | ● | — | — |
+| `channelExtension` | ● | — | — | ● | — | — |
+| `contentType` | ● | ● | ○ | ● | ○ | ● |
+| `headers` | ● | ● | ○ | ● | ○ | ● |
+| `qos` | ● | ● | ● | ● (0, 1) | — | — |
+| `timeToLive` | ● | ● | — | ● | — | — |
+| `retain` | ● | ● | ● | — | — | — |
+| `autoCreate` | ● | ● | ● | ● | ● | ● |
+| `durable` | ● | — | — | ● | — | — |
+| `acknowledge` | ● | ● | ● | ● | — | — |
+| `replyTo` | ● | ● | ○ | ● | ○ | — |
+| `replyToMany` | ● | ● | ○ | ● | ○ | — |
+| `replyToSubscription` | ● | ● | ○ | ● | ○ | — |
+| `replyToSession` | ● | ● | ○ | ● | ○ | — |
+| `generateCorrelationId` | ● | ● | ○ | ● | ○ | ● |
+| `generateReplyChannel` | ● | ● | ○ | ● | ○ | — |
+| `cloudEvents` | binary/structured | binary/structured | structured | binary/structured | structured | structured |
 
 ### 13.2 MQTT 5 (`mqtt`)
 
@@ -1227,6 +1277,162 @@ message — an expired one reaches no later subscriber, others are delivered at 
 channels last as long as the broker. No size limit. `InMemoryBroker`
 offers `dropConnections()` and `setAvailable(boolean)` for tests.
 
+### 13.8 Typed Event Bridge (`org.gecko.messaging.typedevent`)
+
+Not a binding: a bundle that distributes OSGi Typed Events (Compendium 157) over any instance
+announcing `cloudEvents` (GitHub #43; the idea of RFC 214 *Distributed Eventing*). An
+application keeps publishing and handling typed events; which topics leave or enter the
+framework is configuration.
+
+**Routes.** One factory configuration per route; without a route nothing is forwarded.
+
+| Factory PID | Direction |
+|---|---|
+| `org.gecko.messaging.typedevent.in` (`INBOUND_PID`) | subscribes to `channel`, delivers on `topic` through one `TypedEventPublisher` per route (Typed Event 1.1), in the order received |
+| `org.gecko.messaging.typedevent.out` (`OUTBOUND_PID`) | an `UntypedEventHandler` on `topic` publishes to `channel` |
+
+| Key | Required | Meaning |
+|---|---|---|
+| `messaging.target` | yes | filter selecting the instance; it MUST announce `cloudEvents`, otherwise the route is not active (logged) |
+| `topic` | yes | typed event topic, no wildcards |
+| `channel` | yes | channel, no wildcards and no empty segments |
+| `cloudevent.type` | yes | CloudEvent `type` sent, and expected on receipt; decoupled from the topic |
+| `fields` | yes | allow-list: fields that pass, dotted paths for nested maps (`meta.owner`); a route without it is not active |
+| `fields.required` | no | fields that must be present (non-null); must be in the allow-list |
+| `fields.types` | no | `field:type` with `string`, `long`, `double`, `number`, `boolean`, `map`, `list`, checked on receipt |
+| `cloudevent.attributes` | no (in) | `attribute->field`: CloudEvent attributes (`id`, `source`, `type`, `subject`, `time`, `dataschema`, `specversion`, extensions) put into the event; none without it |
+| `strict` | no (in) | `true`: an event with fields outside the allow-list is dropped instead of filtered |
+| `maxSize` | no | largest JSON data in bytes, both directions; default 65536, MUST be positive |
+| `node.id` | no (out) | CloudEvent `source`; default the framework UUID |
+| `qos` | no (out) | `osgi.messaging.qos` of the published messages |
+| `event.filter` | no (out) | additional filter over the event data, combined with the loop filter |
+
+Topics are one per event type, not one per state: e.g. `org/example/apps/installation` with the
+phase as a field. Local handlers select with `event.filter=(phase=ACTIVE)`; a new state needs no
+new route.
+
+**Conversion.** The bridge loads no application class. Outbound, the bus hands every event,
+also a typed one, as a map; the allowed fields are written as JSON (enums by name, dates and times
+as ISO text, non-finite numbers as `null`). Inbound, the JSON object is filtered and checked and
+delivered untyped; typed handlers get it converted by the bus (strings to enums, numbers to the
+field types). JSON numbers arrive as `Long` or `Double`, which untyped handlers see as such.
+Nesting is limited to 32 levels and number tokens to 64 characters.
+
+**On the wire** an event is a CloudEvent: `type` from the route, `source` the node id,
+`datacontenttype=application/json`, `time`, `data` the allowed fields; the instance chooses
+structured or binary mode by its `cloudEvents` setting. The `id` is `<bridgeId>~<seq>`:
+`bridgeId` a UUID made once per class loader of the bundle (new after a framework restart, so
+`source` + `id` stay unique), `seq` a counter over all outbound routes. No further state.
+
+**Loop and echo prevention.**
+
+- Every event an inbound route delivers carries the field `_geckoCloudEventId`
+  (`IMPORTED_ID_FIELD`) with the CloudEvent id. Outbound routes register with
+  `event.filter=(!(_geckoCloudEventId=*))`: what came from outside never goes out again, also not
+  over several nodes with routes in both directions.
+- An inbound route drops a CloudEvent whose id starts with the own `bridgeId`: the echo of an
+  outbound route of the same framework over the broker (§7).
+- A received event that carries `_geckoCloudEventId` in its data is dropped: a sender cannot
+  forge the mark.
+- Applications may use the field to trace an event and, with the sequence number per
+  `bridgeId`, to detect duplicates and gaps; the bridge keeps nothing.
+
+**Dropped, counted, logged.** Inbound: not a CloudEvent, another `type`, data larger than
+`maxSize`, not JSON, invalid JSON, a required field missing, a field of the wrong type, fields
+outside the allow-list with `strict`, the reserved field. Outbound: a required field missing,
+nesting too deep, larger than `maxSize`, the publish failed (e.g. not connected; no buffer of
+the bridge's own). The first drop of a reason is logged as warning, later ones at FINE.
+
+**Monitoring.** Each active route is a `TypedEventRoute` service (`isInbound`, `getTopic`,
+`getChannel`, `getForwarded`, `getEchoes` — own events received back, expected and not a drop —
+and `getDropped` per reason) with the route's configuration and
+`direction` (`in`/`out`) as service properties.
+
+**Delivery.** At-most-once or at-least-once as the instance's QoS allows; order per route as far
+as the protocol keeps it — `seq` serves gap detection, not a global order. An event published on
+a topic before the bus has picked up the outbound route's handler is not forwarded: the bus
+picks a handler up some time after its service is registered (Aries Typed Event: such an event
+goes to the `UnhandledEventHandler`), and a service of the route is no sign that the bus has it.
+In practice this concerns events in the first moments after a route is configured. Request and
+response through typed events, wildcards in routes and the Typed Event 1.1 history are not in scope.
+The bridge requires Typed Event 1.1 (`createPublisher`); tested with Aries Typed Event 1.1.0-RC1.
+
+Tests: unit tests in the bundle (`FieldsTest`; the JSON in core, `JsonTest`); the integration
+tests wait for routes, handlers and subscriptions by probes, not by fixed pauses; `TypedEventBridgeTest` in
+`org.gecko.messaging.typedevent.itest`, run with memory (`itest.bndrun`), MQTT 5
+(`itest-mqtt.bndrun`) and AMQP (`itest-amqp.bndrun`). Reconnect is covered by the subscription
+rules of §7 (`ReconnectTest`): the route is a plain subscription.
+
+### 13.9 Server-Sent Events (`sse`)
+
+A publish-only instance for browser clients (GitHub #45): what is published to a channel goes
+to every client that has the channel's path open, as a Server-Sent Event. Clients cannot send.
+
+| Item | Value |
+|---|---|
+| Protocol / factory PID | `sse` / `org.gecko.messaging.sse` |
+| Server | a servlet in the Jakarta Servlet Whiteboard 2.0 (async), no server of its own; `osgi.http.whiteboard.target` and `osgi.http.whiteboard.context.select` of the configuration are passed to the servlet as given (unset: every runtime, default context); the runtime picks the context with the longest matching path first, so a `basePath` below another context's path (e.g. a Jakarta REST application) is not reached |
+| Model | channel `a/b` of `basePath` `/events` is `GET /events/a/b`; every client of the path receives every message published to the channel while it is connected |
+| Channels | relative path; empty, `.` and `..` segments refused (`400` on HTTP, `MessagingException` on publish); no wildcards, no queues |
+| Features | `publishSubscribe` (publish only: `subscribe` fails with `FeatureNotSupportedException`), `autoCreate`, `cloudEvents` (structured only, set by default; `binary` or `none` refused), with it `contentType`, `headers`, `generateCorrelationId`; no reply-to, no QoS, no acknowledgement |
+| Methods | `GET` only; every other method `405` |
+
+**Wire format.** Per message one event; the instance always runs with structured CloudEvents:
+
+```
+id: <CloudEvent id>
+event: <CloudEvent type>
+data: <the CloudEvent, structured JSON>
+
+```
+
+`data` is the whole envelope, one `data:` line per line of it (compact JSON is one line); the
+client reads the event's own fields from `data.data`. Line breaks in `id` and `event` are
+removed, so no field can be forged. A payload that is no envelope goes out without `id` and
+`event`. Response headers: `Content-Type: text/event-stream;charset=UTF-8`,
+`Cache-Control: no-store`, `X-Accel-Buffering: no`. The first frame of a stream is a heartbeat,
+so the client knows it is open. **No buffer, no replay**: a message reaches the clients connected
+at that moment; `Last-Event-ID` is ignored. A client that reconnects reads the current state
+through the application's API.
+
+**Heartbeat.** A comment `":\n\n"` on a stream silent for `heartbeat` seconds, written by the
+instance's scheduler (no thread of its own). A failing write closes the client and frees its
+place.
+
+**Slow clients.** Each client has a queue of `maxQueuedFrames` frames, written without blocking
+whenever the container can take them. A client whose queue is full is closed: the publisher is
+never held up by a browser. The TCP connection of a client that does not read ends with the
+HTTP runtime's idle timeout.
+
+**Authorization** (key `authorization`):
+
+| Value | Behaviour |
+|---|---|
+| `authorizer` (default) | every request is decided by an `SseAuthorizer` service (`authorize(instance, channel, request)`), selected with `authorizer.target`; none bound: `503`; refused or failed: `403` |
+| `gateway` | the instance checks nothing and trusts the gateway in front of it; logged as warning at start. The HTTP runtime must be reachable through the gateway only (e.g. bound to `localhost`) |
+
+| Key | Default | Meaning |
+|---|---|---|
+| `basePath` | required | path below which the channels lie, e.g. `/events` |
+| `authorization` | `authorizer` | see above |
+| `authorizer.target` | none | filter selecting the `SseAuthorizer` |
+| `heartbeat` | `20` | s of silence before a comment is written (min 1) |
+| `maxConnections` | `64` | open streams of the instance, then `503` |
+| `maxQueuedFrames` | `64` | frames queued per client, then the client is closed |
+| `maxMessageSize` | `1048576` | bytes, checked before publishing; announced in `osgi.messaging.maxMessageSize` |
+
+Core: the four-argument constructor of `AbstractMessagingInstance` takes features the instance
+never announces, even when the structured envelope would carry them (here the reply-to family).
+
+Tests: `SseFramesTest` in the bundle; `SseBindingTest` in `org.gecko.messaging.sse.itest` with
+Felix HTTP (Jetty 12): several clients per path and none on others, the event fields, heartbeat,
+a client that does not read is closed without holding up the publisher or the others,
+`authorizer` without service `503`, refused `403`, allowed stream, a foreign authorizer not used,
+`maxConnections`, `maxMessageSize`, `405`, `400`, subscribe refused, no reply-to announced,
+binary refused, and end to end a typed event through an outbound route of §13.8 to a client. The
+TCK of §15 is not run against `sse`: it observes every behaviour through a subscription of the
+instance under test, which a publish-only instance does not have.
+
 ---
 
 ## 14 Security
@@ -1259,9 +1465,18 @@ A failing responder answers with `replyerror=The responder failed` (§9.3): the 
 MUST NOT carry exception text or other internals of the responder. The requester quotes the
 received reason cut to 64 characters without control characters.
 
+#### 14.2.1 Feedback
+
+A configuration error or a forged request MUST NOT make the implementation answer itself without
+end: that would use up the broker, the network and the handler's side effects. The checks and the
+marker of §9.8 are always on and cannot be switched off. A refused handler is logged; refused
+messages are counted in `refusedRequests`.
+
 ### 14.3 CloudEvents Envelope
 
-The structured envelope parser (no dependency, no reflection) MUST refuse: nesting deeper than 64
+The JSON of the envelope and of event data is read and written by the public class
+`org.gecko.messaging.core.cloudevents.Json` (nanojson behind bounds of its own, no reflection; one
+parser for core and the Typed Event bridge). The structured envelope parser MUST refuse: nesting deeper than 64
 levels (`Json.MAX_DEPTH`), number tokens longer than 64 characters (`Json.MAX_NUMBER_LENGTH`),
 duplicate members, malformed escapes, control characters in strings, trailing content, a
 `specversion` other than `1.0`, and events without `id`, `source` or `type`. Received values
@@ -1298,6 +1513,8 @@ An instance with CloudEvents takes CloudEvents only unless `cloudEvents.acceptPl
 | WebSocket paths | no empty, `.` or `..` segments: no channel leaves the base path |
 | Hub | `maxMessageSize`, `maxConnections` (256), `maxOutgoingFrames` (64, slow sessions closed), `Origin` check against `allowedOrigins`, binds `localhost` by default, **no authentication — trusted networks only** |
 | Re-queue memory (mqtt3) | 1024 fingerprints |
+| SSE | `maxConnections` (64, then `503`), `maxQueuedFrames` (64, slow clients closed), `maxMessageSize`; no stream without an `SseAuthorizer` unless `authorization=gateway` is set; paths below `basePath` only; `GET` only |
+| Typed Event bridge | nothing without a route and an allow-list; `maxSize` (64 KiB) per event, nesting 32, numbers 64 characters; drops counted, the first per reason logged |
 | Reconnect | minimum delay 10 ms, jittered exponential backoff, gives up after 100 failed attempts in a row (`reconnectMaxAttempts`) |
 
 ---
@@ -1473,7 +1690,7 @@ to a channel).
 | MSG130 | MUST | Publish-subscribe channels | Met | 4.1 | `PublishSubscribeTest.everySubscriberOfATopicReceives` |
 | MSG140 | MUST | Quality of service | Met (AMQP 0–1, WebSocket 0) | 6 | `DeliveryOptionsTest.atLeastOnceIsConfirmed`, `atMostOnceIsAlwaysAccepted`, `invalidQosFails`, `subscriptionsOfOneChannelWithDifferentQosAllReceive` |
 | MSG150 | MUST | Send-and-forget and send-and-forward | Met | 6 | `DeliveryOptionsTest.atMostOnceIsAlwaysAccepted`, `atLeastOnceIsConfirmed` |
-| MSG160 | SHOULD | Reply-to, caller and receiver side | Met | 9 | `ReplyToTest.*`, `ReplyToWhiteboardTest.*` (incl. `requestNamingAForeignReplyChannelIsNotAnswered`, `aFailingHandlerFailsTheRequestAtOnce`, `aFailingResponseStreamEndsWithAnError`, `aSlowConsumerReceivesEveryResponseOfAFastResponder`) |
+| MSG160 | SHOULD | Reply-to, caller and receiver side | Met | 9 | `ReplyToTest.*`, `ReplyToWhiteboardTest.*` (incl. `requestNamingAForeignReplyChannelIsNotAnswered`, `aFailingHandlerFailsTheRequestAtOnce`, `aFailingResponseStreamEndsWithAnError`, `aSlowConsumerReceivesEveryResponseOfAFastResponder`; feedback §9.8: `aHandlerWhoseReplyChannelIsItsRequestChannelIsNotBound`, `aHandlerWhoseRequestChannelMatchesItsReplyChannelIsNotBound`, `aRequestWhoseReplyChannelIsTheRequestChannelIsNotHandled`, `twoHandlersDoNotAnswerEachOther`, `aResponseBuiltWithoutTheBuilderIsMarkedToo`), `ReplyToTest.aRequestWhoseReplyChannelIsItsChannelFails`, `aRequestOnTheReplyChannelIsNotTakenAsResponse`, `SessionTest.aSessionWhoseReplyChannelIsItsChannelFails` |
 | MSG170 | SHOULD | Filter semantics: exchange/routing key, wildcards | Met (memory, MQTT, AMQP) | 4.2, 4.3 | `ChannelTypesTest.singleLevelWildcard`, `multiLevelWildcard`, `channelExtension` |
 | MSG180 | MAY | Auto-create / do-not-autocreate | Met — do-not-autocreate kept on AMQP, refused with `FeatureNotSupportedException` where channels are created on first use (MQTT) | 4.4 | `ChannelTypesTest.noAutoCreateIsKeptOrRefused`, `DeliveryOptionsTest.durableQueueDelivers` |
 | MSG200 | MUST | Byte bodies | Met | 5.1 | `PublishSubscribeTest.allByteValuesSurvive`, `emptyPayload`; `MessageContextTest.payloadBuffersAreIndependent` |
@@ -1507,6 +1724,14 @@ WebSocket, buffering of messages published while disconnected.
    `cleanStart`/`sessionExpiryInterval` (mqtt) and `cleanSession` (mqtt3).
 
 ### 17.3 Resolved since the first draft
+
+- GitHub #43: Typed Event bridge (§13.8): routes with allow-lists, CloudEvents with JSON data,
+  loop and echo prevention by the id `<bridgeId>~<seq>`.
+- GitHub #45: Server-Sent Events binding `sse` (§13.9), publish-only, authorization required by
+  default.
+- GitHub #44: reply-to never feeds back (§9.8, §14.2.1): handlers and requests whose channels
+  overlap are refused, every message of an exchange but its request carries `replyexchange=true`
+  and is never handled as a request. Echo of own publications is defined behaviour (§7).
 
 - Received messages that are no CloudEvent: dropped and counted by default, delivered unchanged
   with `cloudEvents.acceptPlain` (§11.1).

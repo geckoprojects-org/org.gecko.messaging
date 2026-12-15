@@ -1,0 +1,16 @@
+// The run project launches the binding's integration tests from its bndrun. The bndrun is
+// resolved into the build folder and run from there, so the checked-in bndrun carries no
+// -runbundles.
+['itest'].each { name ->
+    def resolve = tasks.named("resolve.${name}") {
+        outputBndrun = layout.buildDirectory.file("${name}.bndrun")
+        outputs.upToDateWhen { false }
+    }
+    tasks.named("testrun.${name}") {
+        bndrun = resolve.flatMap { it.outputBndrun }
+        outputs.upToDateWhen { false }
+    }
+    tasks.named('testOSGi') { dependsOn "testrun.${name}" }
+}
+// the project's own bundle runs only in the bndrun above
+tasks.named('testOSGi') { actions.clear() }

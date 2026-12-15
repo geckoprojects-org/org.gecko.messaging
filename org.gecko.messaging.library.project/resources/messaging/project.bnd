@@ -1,9 +1,13 @@
 # Gecko Messaging: the API to program against. The implementations (memory, mqtt, mqtt3, amqp,
-# websocket, websocket.hub) are runtime bundles, chosen in a bndrun.
+# websocket, websocket.hub, sse) and the Typed Event bridge (typedevent) are runtime bundles, chosen
+# in a bndrun; the bridge's constants and the sse constants and SseAuthorizer are on the build path
+# (an SseAuthorizer needs the Jakarta Servlet API of the project too).
 -buildpath.messaging: ${messaging.lib}
 
 messaging.lib: \
 	org.gecko.messaging.api;version=latest,\
+	org.gecko.messaging.typedevent;version=latest,\
+	org.gecko.messaging.sse;version=latest,\
 	org.osgi.util.promise;version=latest,\
 	org.osgi.util.pushstream;version=latest,\
 	org.osgi.util.function;version=latest

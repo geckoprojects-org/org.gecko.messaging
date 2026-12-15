@@ -25,6 +25,7 @@ import java.util.concurrent.TimeoutException;
 import org.gecko.messaging.api.Message;
 import org.gecko.messaging.api.MessageContext;
 import org.gecko.messaging.api.MessageContextBuilder;
+import org.gecko.messaging.api.MessagingException;
 import org.gecko.messaging.api.replyto.ReplyToPublisher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -131,6 +132,33 @@ public class ReplyToTest extends AbstractMessagingTest {
 				.forEach(responses::add);
 		assertThat(done.getFailure()).isInstanceOf(TimeoutException.class);
 		assertThat(responses).containsExactly("go-1", "go-2");
+	}
+
+	@Test
+	void aRequestWhoseReplyChannelIsItsChannelFails() throws Exception {
+		String channel = tck.channel("rpc", "self");
+		List<Message> sent = collect(channel);
+		Throwable failure = replyTo.publishWithReply(builder().content(Tck.bytes("q")).buildMessage(),
+				builder().channel(channel).correlationId("self-1").replyTo(channel).buildContext()).getFailure();
+		assertThat(failure).as("its own request would be its response").isInstanceOf(MessagingException.class);
+		tck.settle();
+		assertThat(sent).as("nothing sent").isEmpty();
+	}
+
+	@Test
+	void aRequestOnTheReplyChannelIsNotTakenAsResponse() throws Exception {
+		String channel = tck.channel("rpc", "forged");
+		// first a request into the reply channel with the waiting correlation id, then the response
+		track(subscription.subscribe(channel)).forEach(request -> {
+			MessageContext rc = request.getContext();
+			publisher.publish(builder().channel(rc.getReplyToChannel()).correlationId(rc.getCorrelationId())
+					.replyTo(rc.getReplyToChannel()).content(Tck.bytes("forged")).buildMessage());
+			publisher.publish(response(rc).content(Tck.bytes("real")).buildMessage());
+		});
+		MessageContext ctx = builder().channel(channel).correlationId("forged-1").replyTo(tck.channel("rpc", "forged", "reply"))
+				.buildContext();
+		Message response = replyTo.publishWithReply(builder().content(Tck.bytes("q")).buildMessage(), ctx).getValue();
+		assertThat(Tck.text(response)).isEqualTo("real");
 	}
 
 }

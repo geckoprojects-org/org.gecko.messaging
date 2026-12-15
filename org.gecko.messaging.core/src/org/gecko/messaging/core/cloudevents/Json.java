@@ -13,265 +13,310 @@
  */
 package org.gecko.messaging.core.cloudevents;
 
+import java.lang.reflect.Array;
 import java.math.BigDecimal;
+import java.time.temporal.TemporalAccessor;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
+import com.grack.nanojson.JsonParserException;
+import com.grack.nanojson.JsonReader;
+import com.grack.nanojson.JsonWriter;
+
 /**
- * The little JSON the CloudEvents envelope needs: one flat object whose values are scalars, and
- * whose nested values (the {@code data} member) are kept as raw JSON text. No dependency, no
- * reflection — the envelope must stay cheap on small devices.
+ * The JSON of messaging: the CloudEvents envelope and the data of events, as maps, lists and
+ * scalars. Built on nanojson, bounded against hostile input: nesting and the length of numbers are
+ * limited and control characters in strings refused before anything is parsed, a member that
+ * appears twice is refused (last-wins would let
+ * a second member hide what a first one said), and no error message repeats the input.
+ * <p>
+ * Read values are {@code Map<String, Object>} (in document order), {@code List<Object>},
+ * {@code String}, {@code Boolean}, {@code null} and numbers: {@code Long} for integers that fit,
+ * {@code BigDecimal} otherwise, so a number written back keeps its value exactly.
  */
-final class Json {
+public final class Json {
 
 	/**
-	 * Deepest nesting of arrays and objects, the envelope object counting as the first level. The
-	 * envelope is flat; the limit keeps a hostile envelope from exhausting the stack of the
-	 * receiving thread.
+	 * Default deepest nesting of arrays and objects, the outermost value counting as the first
+	 * level. Keeps hostile input from exhausting the stack of the receiving thread.
 	 */
-	static final int MAX_DEPTH = 64;
+	public static final int MAX_DEPTH = 64;
 
-	/** Longest number token: a long has 20 characters, a decimal of the envelope is short too. */
-	static final int MAX_NUMBER_LENGTH = 64;
+	/** Longest number token: a long has 20 characters, a decimal of an event is short too. */
+	public static final int MAX_NUMBER_LENGTH = 64;
 
-	/** A JSON value kept as its source text. */
-	record Raw(String text) {
+	private Json() {
 	}
 
-	private final String s;
-	private int pos;
+	// ------------------------------------------------------------------ reading
 
-	private Json(String s) {
-		this.s = s;
+	/**
+	 * Parses a JSON object, nested at most {@link #MAX_DEPTH} deep.
+	 *
+	 * @param text the JSON text
+	 * @return the members
+	 * @throws IllegalArgumentException if the text is no JSON object or exceeds a limit
+	 */
+	public static Map<String, Object> parseObject(String text) {
+		return parseObject(text, MAX_DEPTH);
 	}
 
 	/**
 	 * Parses a JSON object.
 	 *
 	 * @param text the JSON text
-	 * @return the members: {@code String}, {@code Long}, {@code BigDecimal}, {@code Boolean},
-	 *         {@code null} or {@link Raw} for arrays and objects
-	 * @throws IllegalArgumentException if the text is no JSON object
+	 * @param maxDepth the deepest nesting, the object counting as the first level
+	 * @return the members
+	 * @throws IllegalArgumentException if the text is no JSON object or exceeds a limit
 	 */
-	static Map<String, Object> parseObject(String text) {
-		Json p = new Json(text);
-		p.ws();
-		Map<String, Object> result = p.object();
-		p.ws();
-		if (p.pos != p.s.length()) {
-			throw p.error("Trailing content");
+	@SuppressWarnings("unchecked")
+	public static Map<String, Object> parseObject(String text, int maxDepth) {
+		Object value = parse(text, maxDepth);
+		if (!(value instanceof Map)) {
+			throw new IllegalArgumentException("Not a JSON object");
 		}
-		return result;
+		return (Map<String, Object>) value;
 	}
 
 	/**
-	 * Returns whether the text is one valid JSON value.
+	 * Parses one JSON value, nested at most {@link #MAX_DEPTH} deep.
+	 *
+	 * @param text the JSON text
+	 * @return the value
+	 * @throws IllegalArgumentException if the text is no JSON value or exceeds a limit
+	 */
+	public static Object parse(String text) {
+		return parse(text, MAX_DEPTH);
+	}
+
+	/**
+	 * Parses one JSON value.
+	 *
+	 * @param text the JSON text
+	 * @param maxDepth the deepest nesting, the outermost value counting as the first level
+	 * @return the value
+	 * @throws IllegalArgumentException if the text is no JSON value or exceeds a limit
+	 */
+	public static Object parse(String text, int maxDepth) {
+		check(text, maxDepth);
+		try {
+			return read(JsonReader.from(text));
+		} catch (JsonParserException e) {
+			// nanojson's message quotes the offending token: only the position goes out
+			throw new IllegalArgumentException("Invalid JSON at line " + e.getLinePosition() + ", char " + e.getCharPosition());
+		}
+	}
+
+	/**
+	 * Returns whether the text is one valid JSON value within the limits.
 	 *
 	 * @param text the text
 	 * @return {@code true} if valid
 	 */
-	static boolean isValue(String text) {
+	public static boolean isValue(String text) {
 		try {
-			Json p = new Json(text);
-			p.ws();
-			p.skipValue(0);
-			p.ws();
-			return p.pos == p.s.length();
+			parse(text);
+			return true;
 		} catch (IllegalArgumentException e) {
 			return false;
 		}
 	}
 
-	private Map<String, Object> object() {
-		expect('{');
-		Map<String, Object> members = new LinkedHashMap<>();
-		ws();
-		if (peek() == '}') {
-			pos++;
-			return members;
-		}
-		while (true) {
-			ws();
-			String key = string();
-			ws();
-			expect(':');
-			ws();
-			if (members.containsKey(key)) {
-				// last-wins would let a second member hide what a first one said
-				throw error("Duplicate member");
+	/**
+	 * Checks the limits and that the text holds one value, without recursion: the reader below
+	 * then never goes deeper than allowed and never stops before trailing content.
+	 */
+	private static void check(String text, int maxDepth) {
+		int depth = 0;
+		int number = 0;
+		boolean inString = false;
+		boolean escaped = false;
+		boolean inToken = false;
+		boolean seenRoot = false;
+		for (int i = 0; i < text.length(); i++) {
+			char c = text.charAt(i);
+			if (inString) {
+				if (escaped) {
+					escaped = false;
+				} else if (c == '\\') {
+					escaped = true;
+				} else if (c == '"') {
+					inString = false;
+				} else if (c < 0x20) {
+					throw new IllegalArgumentException("Control character in a JSON string");
+				}
+				continue;
 			}
-			members.put(key, value());
-			ws();
-			char c = next();
-			if (c == '}') {
+			if (c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E' || (c >= '0' && c <= '9')) {
+				if (++number > MAX_NUMBER_LENGTH) {
+					throw new IllegalArgumentException("Number longer than " + MAX_NUMBER_LENGTH + " characters");
+				}
+			} else {
+				number = 0;
+			}
+			boolean ws = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+			if (depth == 0) {
+				if (ws) {
+					inToken = false;
+					continue;
+				}
+				if (c == '}' || c == ']' || (seenRoot && (!inToken || c == '"' || c == '{' || c == '['))) {
+					throw new IllegalArgumentException("Trailing content after the JSON value");
+				}
+				seenRoot = true;
+				inToken = c != '"' && c != '{' && c != '[';
+			}
+			switch (c) {
+				case '"' -> inString = true;
+				case '{', '[' -> {
+					if (++depth > maxDepth) {
+						throw new IllegalArgumentException("Nested deeper than " + maxDepth);
+					}
+				}
+				case '}', ']' -> depth--;
+				default -> {
+					// part of a token
+				}
+			}
+		}
+	}
+
+	private static Object read(JsonReader r) throws JsonParserException {
+		switch (r.current()) {
+			case OBJECT -> {
+				r.object();
+				Map<String, Object> members = new LinkedHashMap<>();
+				while (r.next()) {
+					String key = r.key();
+					if (members.containsKey(key)) {
+						throw new IllegalArgumentException("Duplicate member in JSON object");
+					}
+					members.put(key, read(r));
+				}
 				return members;
 			}
-			if (c != ',') {
-				throw error("Expected , or }");
+			case ARRAY -> {
+				r.array();
+				List<Object> items = new ArrayList<>();
+				while (r.next()) {
+					items.add(read(r));
+				}
+				return items;
 			}
-		}
-	}
-
-	private Object value() {
-		char c = peek();
-		switch (c) {
-			case '"':
-				return string();
-			case '{':
-			case '[': {
-				int start = pos;
-				skipValue(1);
-				return new Raw(s.substring(start, pos));
+			case STRING -> {
+				return r.string();
 			}
-			case 't':
-				literal("true");
-				return Boolean.TRUE;
-			case 'f':
-				literal("false");
-				return Boolean.FALSE;
-			case 'n':
-				literal("null");
+			case NUMBER -> {
+				return number(r.number().toString());
+			}
+			case BOOLEAN -> {
+				return r.bool();
+			}
+			default -> {
+				r.nul();
 				return null;
-			default:
-				return number();
-		}
-	}
-
-	private void skipValue(int depth) {
-		char c = peek();
-		if (c == '{' || c == '[') {
-			if (depth >= MAX_DEPTH) {
-				throw error("Nested deeper than " + MAX_DEPTH);
-			}
-			char close = c == '{' ? '}' : ']';
-			pos++;
-			ws();
-			if (peek() == close) {
-				pos++;
-				return;
-			}
-			while (true) {
-				ws();
-				if (c == '{') {
-					string();
-					ws();
-					expect(':');
-					ws();
-				}
-				skipValue(depth + 1);
-				ws();
-				char n = next();
-				if (n == close) {
-					return;
-				}
-				if (n != ',') {
-					throw error("Expected , or " + close);
-				}
-			}
-		}
-		value();
-	}
-
-	private Object number() {
-		int start = pos;
-		if (peek() == '-') {
-			pos++;
-		}
-		while (pos < s.length() && "0123456789.eE+-".indexOf(s.charAt(pos)) >= 0) {
-			pos++;
-		}
-		if (pos - start > MAX_NUMBER_LENGTH) {
-			throw error("Number longer than " + MAX_NUMBER_LENGTH);
-		}
-		String n = s.substring(start, pos);
-		if (n.isEmpty() || n.equals("-")) {
-			throw error("Expected a value");
-		}
-		try {
-			BigDecimal d = new BigDecimal(n);
-			if (n.indexOf('.') < 0 && n.indexOf('e') < 0 && n.indexOf('E') < 0) {
-				return d.longValueExact();
-			}
-			return d;
-		} catch (ArithmeticException | NumberFormatException e) {
-			// the token stays out of the message: it is remote input and ends up in logs
-			throw error("Invalid number");
-		}
-	}
-
-	private String string() {
-		expect('"');
-		StringBuilder b = new StringBuilder();
-		while (true) {
-			char c = next();
-			if (c == '"') {
-				return b.toString();
-			}
-			if (c == '\\') {
-				char e = next();
-				switch (e) {
-					case '"', '\\', '/' -> b.append(e);
-					case 'b' -> b.append('\b');
-					case 'f' -> b.append('\f');
-					case 'n' -> b.append('\n');
-					case 'r' -> b.append('\r');
-					case 't' -> b.append('\t');
-					case 'u' -> {
-						int code = 0;
-						for (int i = 0; i < 4; i++) {
-							int digit = pos < s.length() ? Character.digit(s.charAt(pos), 16) : -1;
-							if (digit < 0) {
-								throw error("Bad unicode escape");
-							}
-							code = code * 16 + digit;
-							pos++;
-						}
-						b.append((char) code);
-					}
-					default -> throw error("Bad escape");
-				}
-			} else if (c < 0x20) {
-				throw error("Control character in string");
-			} else {
-				b.append(c);
 			}
 		}
 	}
 
-	private void literal(String word) {
-		if (!s.startsWith(word, pos)) {
-			throw error("Expected " + word);
+	private static Number number(String text) {
+		if (text.indexOf('.') < 0 && text.indexOf('e') < 0 && text.indexOf('E') < 0) {
+			try {
+				return Long.valueOf(text);
+			} catch (NumberFormatException e) {
+				// beyond a long: exact as decimal
+			}
 		}
-		pos += word.length();
+		return new BigDecimal(text);
 	}
 
-	private void ws() {
-		while (pos < s.length() && Character.isWhitespace(s.charAt(pos))) {
-			pos++;
+	// ------------------------------------------------------------------ writing
+
+	/**
+	 * Writes a value, nested at most {@link #MAX_DEPTH} deep.
+	 *
+	 * @param value the value
+	 * @return the JSON text
+	 * @throws IllegalArgumentException if the value is nested too deep
+	 * @see #write(Object, int)
+	 */
+	public static String write(Object value) {
+		return write(value, MAX_DEPTH);
+	}
+
+	/**
+	 * Writes a value: maps (keys as text), collections and arrays, strings, numbers and booleans as
+	 * JSON; enums by name, dates and times as ISO text, other objects as their text; non-finite
+	 * numbers as {@code null}.
+	 *
+	 * @param value the value
+	 * @param maxDepth the deepest nesting, the outermost value counting as the first level
+	 * @return the JSON text
+	 * @throws IllegalArgumentException if the value is nested deeper than {@code maxDepth}
+	 */
+	public static String write(Object value, int maxDepth) {
+		return JsonWriter.string(plain(value, 1, maxDepth));
+	}
+
+	/** The value in the types nanojson writes. */
+	private static Object plain(Object v, int depth, int maxDepth) {
+		if (v == null || v instanceof String || v instanceof Boolean) {
+			return v;
 		}
-	}
-
-	private char peek() {
-		if (pos >= s.length()) {
-			throw error("Unexpected end");
+		if (v instanceof Double d) {
+			return d.isNaN() || d.isInfinite() ? null : d;
 		}
-		return s.charAt(pos);
-	}
-
-	private char next() {
-		char c = peek();
-		pos++;
-		return c;
-	}
-
-	private void expect(char c) {
-		if (next() != c) {
-			throw error("Expected " + c);
+		if (v instanceof Float f) {
+			return f.isNaN() || f.isInfinite() ? null : f;
 		}
+		if (v instanceof Number) {
+			return v;
+		}
+		if (v instanceof Enum<?> e) {
+			return e.name();
+		}
+		if (v instanceof Date d) {
+			return d.toInstant().toString();
+		}
+		if (v instanceof TemporalAccessor) {
+			return v.toString();
+		}
+		if (v instanceof Map<?, ?> m) {
+			nest(depth, maxDepth);
+			Map<String, Object> out = new LinkedHashMap<>();
+			for (Map.Entry<?, ?> e : m.entrySet()) {
+				out.put(String.valueOf(e.getKey()), plain(e.getValue(), depth + 1, maxDepth));
+			}
+			return out;
+		}
+		if (v instanceof Collection<?> c) {
+			nest(depth, maxDepth);
+			List<Object> out = new ArrayList<>(c.size());
+			for (Object o : c) {
+				out.add(plain(o, depth + 1, maxDepth));
+			}
+			return out;
+		}
+		if (v.getClass().isArray()) {
+			nest(depth, maxDepth);
+			int n = Array.getLength(v);
+			List<Object> out = new ArrayList<>(n);
+			for (int i = 0; i < n; i++) {
+				out.add(plain(Array.get(v, i), depth + 1, maxDepth));
+			}
+			return out;
+		}
+		return v.toString();
 	}
 
-	private IllegalArgumentException error(String message) {
-		return new IllegalArgumentException(message + " at " + pos);
+	private static void nest(int depth, int maxDepth) {
+		if (depth > maxDepth) {
+			throw new IllegalArgumentException("Nested deeper than " + maxDepth);
+		}
 	}
 
 	/**
@@ -280,7 +325,7 @@ final class Json {
 	 * @param b the target
 	 * @param value the string
 	 */
-	static void quote(StringBuilder b, String value) {
+	public static void quote(StringBuilder b, String value) {
 		b.append('"');
 		for (int i = 0; i < value.length(); i++) {
 			char c = value.charAt(i);
