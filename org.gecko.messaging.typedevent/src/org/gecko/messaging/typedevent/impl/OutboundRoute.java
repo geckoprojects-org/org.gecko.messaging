@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.gecko.messaging.api.MessagePublisher;
 import org.gecko.messaging.api.cloudevents.CloudEventMessageContextBuilder;
+import org.gecko.messaging.core.cloudevents.Json;
 import org.gecko.messaging.typedevent.TypedEventRoute;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.Constants;
@@ -108,7 +109,7 @@ public final class OutboundRoute implements UntypedEventHandler, TypedEventRoute
 		}
 		byte[] json;
 		try {
-			json = JsonData.write(data).getBytes(UTF_8);
+			json = Json.write(data, Routes.MAX_DEPTH).getBytes(UTF_8);
 		} catch (IllegalArgumentException e) {
 			drops.drop("nested too deep");
 			return;

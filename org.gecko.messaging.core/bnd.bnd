@@ -7,6 +7,7 @@ Bundle-Description: The protocol-neutral part of the Gecko messaging implementat
 -buildpath: \
 	osgi.annotation;version=latest,\
 	org.gecko.messaging.api;version=snapshot,\
+	com.grack.nanojson;version=latest,\
 	org.osgi.framework;version=latest,\
 	org.osgi.dto;version=latest,\
 	org.osgi.util.function;version=latest,\

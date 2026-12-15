@@ -71,4 +71,5 @@
 	org.apache.felix.http.jetty12;version='[2.0.10,2.0.11)',\
 	org.apache.felix.http.servlet-api;version='[6.1.0,6.1.1)',\
 	org.gecko.messaging.sse;version=snapshot,\
-	org.eclipse.jetty.io;version='[12.1.14,12.1.15)'
+	org.eclipse.jetty.io;version='[12.1.14,12.1.15)',\
+	com.grack.nanojson;version='[1.10.0,1.10.1)'

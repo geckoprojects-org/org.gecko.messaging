@@ -16,6 +16,7 @@ package org.gecko.messaging.typedevent.impl;
 import static org.gecko.messaging.api.MessagingConstants.FEATURE_CLOUD_EVENTS;
 import static org.gecko.messaging.api.MessagingConstants.MESSAGING_FEATURE_PROPERTY;
 
+import java.math.BigDecimal;
 import java.util.Collection;
 import java.util.Hashtable;
 import java.util.List;
@@ -23,6 +24,9 @@ import java.util.Map;
 
 /** What inbound and outbound routes share. */
 final class Routes {
+
+	/** Deepest nesting of event data, the event map counting as the first level. */
+	static final int MAX_DEPTH = 32;
 
 	private Routes() {
 	}
@@ -50,6 +54,26 @@ final class Routes {
 			}
 		});
 		return props;
+	}
+
+	/**
+	 * Gives decimals as {@code Double}, as the bridge documents its JSON types: {@code Long},
+	 * {@code Double}, {@code String}, {@code Boolean}, maps and lists.
+	 *
+	 * @param data the data as read
+	 * @return the same maps and lists, decimals replaced
+	 */
+	@SuppressWarnings("unchecked")
+	static <T> T decimalsAsDouble(T data) {
+		if (data instanceof BigDecimal d) {
+			return (T) Double.valueOf(d.doubleValue());
+		}
+		if (data instanceof Map<?, ?> m) {
+			((Map<Object, Object>) m).replaceAll((k, v) -> decimalsAsDouble(v));
+		} else if (data instanceof List<?> l) {
+			((List<Object>) l).replaceAll(Routes::decimalsAsDouble);
+		}
+		return data;
 	}
 
 }

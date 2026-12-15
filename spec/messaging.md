@@ -1353,7 +1353,7 @@ as the protocol keeps it — `seq` serves gap detection, not a global order. An 
 a topic before its outbound route is registered with the bus is not forwarded. Request and
 response through typed events, wildcards in routes and Typed Event 1.1 history are not in scope.
 
-Tests: unit tests in the bundle (`JsonDataTest`, `FieldsTest`); `TypedEventBridgeTest` in
+Tests: unit tests in the bundle (`FieldsTest`; the JSON in core, `JsonTest`); `TypedEventBridgeTest` in
 `org.gecko.messaging.typedevent.itest`, run with memory (`itest.bndrun`), MQTT 5
 (`itest-mqtt.bndrun`) and AMQP (`itest-amqp.bndrun`). Reconnect is covered by the subscription
 rules of §7 (`ReconnectTest`): the route is a plain subscription.
@@ -1469,7 +1469,9 @@ messages are counted in `refusedRequests`.
 
 ### 14.3 CloudEvents Envelope
 
-The structured envelope parser (no dependency, no reflection) MUST refuse: nesting deeper than 64
+The JSON of the envelope and of event data is read and written by the public class
+`org.gecko.messaging.core.cloudevents.Json` (nanojson behind bounds of its own, no reflection; one
+parser for core and the Typed Event bridge). The structured envelope parser MUST refuse: nesting deeper than 64
 levels (`Json.MAX_DEPTH`), number tokens longer than 64 characters (`Json.MAX_NUMBER_LENGTH`),
 duplicate members, malformed escapes, control characters in strings, trailing content, a
 `specversion` other than `1.0`, and events without `id`, `source` or `type`. Received values

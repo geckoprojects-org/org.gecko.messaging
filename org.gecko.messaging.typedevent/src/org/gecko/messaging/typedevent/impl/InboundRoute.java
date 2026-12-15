@@ -26,6 +26,7 @@ import org.gecko.messaging.api.MessageContext;
 import org.gecko.messaging.api.MessageSubscription;
 import org.gecko.messaging.api.cloudevents.CloudEvent;
 import org.gecko.messaging.api.cloudevents.CloudEventMessageContext;
+import org.gecko.messaging.core.cloudevents.Json;
 import org.gecko.messaging.typedevent.TypedEventRoute;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.ServiceRegistration;
@@ -113,7 +114,7 @@ public final class InboundRoute implements TypedEventRoute {
 		}
 		Map<String, Object> data;
 		try {
-			data = JsonData.parseObject(UTF_8.decode(payload).toString());
+			data = Routes.decimalsAsDouble(Json.parseObject(UTF_8.decode(payload).toString(), Routes.MAX_DEPTH));
 		} catch (IllegalArgumentException e) {
 			drops.drop("invalid JSON data");
 			return;
