@@ -113,4 +113,14 @@ class FieldsTest {
 		assertThat(EventIds.isOwn(null)).isFalse();
 	}
 
+	@Test
+	void theBridgeFieldsAreReserved() {
+		for (String reserved : List.of(IMPORTED_ID_FIELD, RELAYED_FIELD)) {
+			assertThatThrownBy(() -> fields("a, " + reserved, null, null)).hasMessageContaining(reserved);
+			Map<String, Object> props = new HashMap<>(
+					Map.of(TOPIC, "a/b", CHANNEL, "c", CLOUDEVENT_TYPE, "t", FIELDS, "a", CLOUDEVENT_ATTRIBUTES, "id->" + reserved));
+			assertThatThrownBy(() -> new RouteSettings(props)).hasMessageContaining(reserved);
+		}
+	}
+
 }

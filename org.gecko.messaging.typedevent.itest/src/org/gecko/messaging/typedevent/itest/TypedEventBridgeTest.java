@@ -327,8 +327,12 @@ public class TypedEventBridgeTest {
 
 	/** Publishes a CloudEvent as a remote bridge would. */
 	private void remote(String channel, String type, String id, String json) throws Exception {
+		remote(channel, type, id, json, Map.of());
+	}
+
+	private void remote(String channel, String type, String id, String json, Map<String, String> headers) throws Exception {
 		publisher.publish(b -> b.channel(channel).contentType("application/json").content(ByteBuffer.wrap(json.getBytes(UTF_8)))
-				.adapt(CloudEventMessageContextBuilder.class).id(id).type(type).source("remote-node").messageContextBuilder()
+				.headers(headers).adapt(CloudEventMessageContextBuilder.class).id(id).type(type).source("remote-node").messageContextBuilder()
 				.buildMessage()).getValue();
 	}
 
@@ -533,6 +537,68 @@ public class TypedEventBridgeTest {
 			seqs.add(Long.parseLong(id.substring(id.indexOf('~') + 1)));
 		}
 		assertThat(seqs).isSorted().doesNotHaveDuplicates();
+	}
+
+	// ------------------------------------------------------------------ relay (#47)
+
+	@Test
+	void aRelayForwardsWhatAnInboundRouteDelivered() throws Exception {
+		String topic = topic("relay");
+		String in = channel("relay-in");
+		String out = channel("relay-out");
+		Map<String, Object> inbound = installationRoute(topic, in);
+		inbound.put(CLOUDEVENT_ATTRIBUTES, "source->origin");
+		route(INBOUND_PID, "bridge", inbound);
+		Map<String, Object> outbound = installationRoute(topic, out);
+		outbound.put(FIELDS, "installation, phase, origin");
+		outbound.put(RELAY_IMPORTED, true);
+		TypedEventRoute relay = route(OUTBOUND_PID, "bridge", outbound);
+		List<Message> received = collect(out);
+		remote(in, "org.gecko.itest.installation", "remote~1", "{\"installation\":\"m\",\"phase\":\"ACTIVE\",\"token\":\"secret\"}");
+		await("relayed", () -> received.size() == 1);
+		CloudEvent ce = ((CloudEventMessageContext) received.get(0).getContext()).getCloudEvent();
+		assertThat(ce.getId()).as("a new id of this bridge").isNotEqualTo("remote~1").contains("~");
+		assertThat(ce.getExtensions()).containsEntry(RELAYED_ATTRIBUTE, "true");
+		assertThat(text(received.get(0))).contains("\"installation\":\"m\"", "\"origin\":\"remote-node\"")
+				.doesNotContain("token", IMPORTED_ID_FIELD, RELAYED_FIELD);
+		assertThat(relay.getForwarded()).isEqualTo(1);
+	}
+
+	@Test
+	void anEventRelayedBeforeIsDeliveredButNotRelayedAgain() throws Exception {
+		String topic = topic("relayed");
+		String in = channel("relayed-in");
+		String out = channel("relayed-out");
+		route(INBOUND_PID, "bridge", installationRoute(topic, in));
+		Map<String, Object> outbound = installationRoute(topic, out);
+		outbound.put(RELAY_IMPORTED, true);
+		TypedEventRoute relay = route(OUTBOUND_PID, "bridge", outbound);
+		List<Map<String, Object>> local = untyped(topic);
+		List<Message> received = collect(out);
+		remote(in, "org.gecko.itest.installation", "other~1", "{\"installation\":\"x\"}", Map.of(RELAYED_ATTRIBUTE, "true"));
+		await("delivered locally", () -> local.size() == 1);
+		assertThat(local.get(0)).containsEntry(RELAYED_FIELD, true);
+		await("counted", () -> dropped(relay).containsKey("relayed before"));
+		quietPeriod();
+		assertThat(received).isEmpty();
+		assertThat(relay.getForwarded()).isZero();
+	}
+
+	@Test
+	void aRelayBackToItsOwnChannelEndsAsEcho() throws Exception {
+		String topic = topic("relay-echo");
+		String channel = channel("relay-echo");
+		TypedEventRoute in = route(INBOUND_PID, "bridge", installationRoute(topic, channel));
+		Map<String, Object> outbound = installationRoute(topic, channel);
+		outbound.put(RELAY_IMPORTED, true);
+		TypedEventRoute relay = route(OUTBOUND_PID, "bridge", outbound);
+		List<Map<String, Object>> local = untyped(topic);
+		remote(channel, "org.gecko.itest.installation", "remote~1", "{\"installation\":\"x\"}");
+		await("relayed", () -> relay.getForwarded() == 1);
+		await("echo counted", () -> in.getEchoes() >= 1);
+		quietPeriod();
+		assertThat(local).as("delivered once").hasSize(1);
+		assertThat(relay.getForwarded()).isEqualTo(1);
 	}
 
 }
