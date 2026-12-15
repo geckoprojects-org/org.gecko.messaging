@@ -1350,11 +1350,15 @@ and `getDropped` per reason) with the route's configuration and
 
 **Delivery.** At-most-once or at-least-once as the instance's QoS allows; order per route as far
 as the protocol keeps it — `seq` serves gap detection, not a global order. An event published on
-a topic before its outbound route is registered with the bus is not forwarded. Request and
+a topic before the bus has picked up the outbound route's handler is not forwarded: the bus
+picks a handler up some time after its service is registered (Aries Typed Event: such an event
+goes to the `UnhandledEventHandler`), and a service of the route is no sign that the bus has it.
+In practice this concerns events in the first moments after a route is configured. Request and
 response through typed events, wildcards in routes and the Typed Event 1.1 history are not in scope.
 The bridge requires Typed Event 1.1 (`createPublisher`); tested with Aries Typed Event 1.1.0-RC1.
 
-Tests: unit tests in the bundle (`FieldsTest`; the JSON in core, `JsonTest`); `TypedEventBridgeTest` in
+Tests: unit tests in the bundle (`FieldsTest`; the JSON in core, `JsonTest`); the integration
+tests wait for routes, handlers and subscriptions by probes, not by fixed pauses; `TypedEventBridgeTest` in
 `org.gecko.messaging.typedevent.itest`, run with memory (`itest.bndrun`), MQTT 5
 (`itest-mqtt.bndrun`) and AMQP (`itest-amqp.bndrun`). Reconnect is covered by the subscription
 rules of §7 (`ReconnectTest`): the route is a plain subscription.

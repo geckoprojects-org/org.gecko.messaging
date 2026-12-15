@@ -21,11 +21,14 @@ import static org.gecko.messaging.typedevent.TypedEventBridgeConstants.*;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Dictionary;
+import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.gecko.messaging.api.Message;
 import org.gecko.messaging.api.MessagePublisher;
@@ -87,6 +90,8 @@ public class TypedEventBridgeTest {
 	private static TypedEventBus bus;
 
 	private final List<Configuration> routes = new ArrayList<>();
+	/** The active routes of the test and their drops after the last readiness check. */
+	private final Map<TypedEventRoute, Map<String, Long>> baseline = new HashMap<>();
 	private final List<ServiceRegistration<?>> registrations = new ArrayList<>();
 	private final List<PushStream<?>> streams = new ArrayList<>();
 	private String run;
@@ -172,8 +177,70 @@ public class TypedEventBridgeTest {
 		boolean get() throws Exception;
 	}
 
-	private static void settle() throws InterruptedException {
+	/** For negative checks only: what has not arrived by then is taken as not coming. */
+	private static void quietPeriod() throws InterruptedException {
 		Thread.sleep(500);
+	}
+
+	// ------------------------------------------------------------------ readiness
+
+	/** CloudEvent type of probes over a channel; routes drop it as "wrong type", collectors skip it. */
+	private static final String PROBE_TYPE = "org.gecko.itest.probe";
+	/** Field of probes on the bus; handlers of the test skip it, outbound routes drop it (no required field). */
+	private static final String PROBE_FIELD = "_itestProbe";
+
+	private interface ThrowingRunnable {
+		void run() throws Exception;
+	}
+
+	/**
+	 * Sends probes until one is seen. A new handler or subscription becomes active some time after its
+	 * service is registered (the bus picks handlers up asynchronously, a broker acknowledges a
+	 * subscription later); a probe sent before that is lost, so one is sent at a time and the next
+	 * only when it did not arrive within 200 ms.
+	 */
+	private static void probeUntil(String what, ThrowingRunnable send, ThrowingSupplier seen) throws Exception {
+		long end = System.currentTimeMillis() + TIMEOUT;
+		while (System.currentTimeMillis() < end) {
+			send.run();
+			long window = System.currentTimeMillis() + 200;
+			while (System.currentTimeMillis() < window) {
+				if (seen.get()) {
+					return;
+				}
+				Thread.sleep(5);
+			}
+		}
+		throw new AssertionError("Not ready: " + what);
+	}
+
+	private static long dropSum(TypedEventRoute r) {
+		return r.getDropped().values().stream().mapToLong(Long::longValue).sum();
+	}
+
+	/** Takes the drops of every route as the base of {@link #dropped}, once late probes are in. */
+	private void rebase() throws Exception {
+		long before;
+		long after = baseline.keySet().stream().mapToLong(TypedEventBridgeTest::dropSum).sum();
+		do {
+			before = after;
+			Thread.sleep(50);
+			after = baseline.keySet().stream().mapToLong(TypedEventBridgeTest::dropSum).sum();
+		} while (after != before);
+		baseline.replaceAll((r, m) -> Map.copyOf(r.getDropped()));
+	}
+
+	/** The drops of a route since the test's readiness checks, without the probes. */
+	private Map<String, Long> dropped(TypedEventRoute r) {
+		Map<String, Long> base = baseline.getOrDefault(r, Map.of());
+		Map<String, Long> delta = new HashMap<>();
+		r.getDropped().forEach((k, v) -> {
+			long d = v - base.getOrDefault(k, 0L);
+			if (d > 0) {
+				delta.put(k, d);
+			}
+		});
+		return delta;
 	}
 
 	private String topic(String name) {
@@ -193,8 +260,21 @@ public class TypedEventBridgeTest {
 		String topic = settings.get(TOPIC).toString();
 		TypedEventRoute r = service(TypedEventRoute.class,
 				"(&(" + TOPIC + "=" + topic + ")(" + DIRECTION + "=" + (pid.equals(INBOUND_PID) ? DIRECTION_IN : DIRECTION_OUT) + "))");
-		// the bus and the subscription pick the route up asynchronously
-		settle();
+		AtomicInteger n = new AtomicInteger();
+		if (pid.equals(OUTBOUND_PID)) {
+			// a probe without the required field: the route drops it, nothing is published
+			assertThat(settings).as("an outbound route of these tests has required fields").containsKey(FIELDS_REQUIRED);
+			long before = dropSum(r);
+			probeUntil("outbound route " + topic, () -> bus.deliverUntyped(topic, Map.of(PROBE_FIELD, n.incrementAndGet())),
+					() -> dropSum(r) > before);
+		} else {
+			long before = r.getDropped().getOrDefault("wrong type", 0L);
+			String channel = settings.get(CHANNEL).toString();
+			probeUntil("inbound route " + channel, () -> remote(channel, PROBE_TYPE, "probe~" + n.incrementAndGet(), "{}"),
+					() -> r.getDropped().getOrDefault("wrong type", 0L) > before);
+		}
+		baseline.put(r, Map.of());
+		rebase();
 		return r;
 	}
 
@@ -208,18 +288,40 @@ public class TypedEventBridgeTest {
 		return m;
 	}
 
-	private List<Map<String, Object>> untyped(String topic) {
+	/** A handler of the topic, active when this returns; probes are not in the list. */
+	private List<Map<String, Object>> untyped(String topic) throws Exception {
 		List<Map<String, Object>> got = new CopyOnWriteArrayList<>();
+		AtomicBoolean probed = new AtomicBoolean();
 		Dictionary<String, Object> p = new Hashtable<>(Map.of(TypedEventConstants.TYPED_EVENT_TOPICS, topic));
-		registrations.add(context.registerService(UntypedEventHandler.class, (t, e) -> got.add(e), p));
+		registrations.add(context.registerService(UntypedEventHandler.class, (t, e) -> {
+			if (e.containsKey(PROBE_FIELD)) {
+				probed.set(true);
+			} else {
+				got.add(e);
+			}
+		}, p));
+		AtomicInteger n = new AtomicInteger();
+		probeUntil("handler of " + topic, () -> bus.deliverUntyped(topic, Map.of(PROBE_FIELD, n.incrementAndGet())), probed::get);
+		rebase();
 		return got;
 	}
 
-	private List<Message> collect(String channel) {
+	/** A subscription of the channel, active when this returns; probes are not in the list. */
+	private List<Message> collect(String channel) throws Exception {
 		List<Message> got = new CopyOnWriteArrayList<>();
+		AtomicBoolean probed = new AtomicBoolean();
 		PushStream<Message> s = subscription.subscribe(channel);
 		streams.add(s);
-		s.forEach(got::add);
+		s.forEach(m -> {
+			if (m.getContext() instanceof CloudEventMessageContext c && PROBE_TYPE.equals(c.getCloudEvent().getType())) {
+				probed.set(true);
+			} else {
+				got.add(m);
+			}
+		});
+		AtomicInteger n = new AtomicInteger();
+		probeUntil("subscription of " + channel, () -> remote(channel, PROBE_TYPE, "probe~" + n.incrementAndGet(), "{}"), probed::get);
+		rebase();
 		return got;
 	}
 
@@ -276,11 +378,20 @@ public class TypedEventBridgeTest {
 		settings.put(CLOUDEVENT_ATTRIBUTES, "source->origin");
 		TypedEventRoute r = route(INBOUND_PID, "bridge", settings);
 		List<InstallationEvent> typed = new CopyOnWriteArrayList<>();
-		registrations.add(context.registerService(TypedEventHandler.class, (TypedEventHandler<InstallationEvent>) (t, e) -> typed.add(e),
-				new Hashtable<>(Map.of(TypedEventConstants.TYPED_EVENT_TOPICS, topic, TypedEventConstants.TYPED_EVENT_TYPE,
-						InstallationEvent.class.getName()))));
+		AtomicBoolean typedProbed = new AtomicBoolean();
+		registrations.add(context.registerService(TypedEventHandler.class, (TypedEventHandler<InstallationEvent>) (t, e) -> {
+			// a probe converts to an event without installation
+			if (e.installation == null) {
+				typedProbed.set(true);
+			} else {
+				typed.add(e);
+			}
+		}, new Hashtable<>(Map.of(TypedEventConstants.TYPED_EVENT_TOPICS, topic, TypedEventConstants.TYPED_EVENT_TYPE,
+				InstallationEvent.class.getName()))));
+		AtomicInteger n = new AtomicInteger();
+		probeUntil("typed handler of " + topic, () -> bus.deliverUntyped(topic, Map.of(PROBE_FIELD, n.incrementAndGet())),
+				typedProbed::get);
 		List<Map<String, Object>> untyped = untyped(topic);
-		settle();
 		remote(channel, "org.gecko.itest.installation", "remote~1",
 				"{\"installation\":\"i-3\",\"phase\":\"FAILED\",\"step\":2,\"token\":\"secret\"}");
 		await("delivered", () -> typed.size() == 1 && untyped.size() == 1);
@@ -301,7 +412,6 @@ public class TypedEventBridgeTest {
 		settings.put(MAX_SIZE, 200);
 		TypedEventRoute r = route(INBOUND_PID, "bridge", settings);
 		List<Map<String, Object>> untyped = untyped(topic);
-		settle();
 		remote(channel, "org.other.type", "remote~1", "{\"installation\":\"x\"}");
 		remote(channel, "org.gecko.itest.installation", "remote~2", "{\"phase\":\"ACTIVE\"}");
 		remote(channel, "org.gecko.itest.installation", "remote~3", "{\"installation\":\"x\",\"step\":\"two\"}");
@@ -310,11 +420,11 @@ public class TypedEventBridgeTest {
 		remote(channel, "org.gecko.itest.installation", "remote~6", "{\"installation\":\"x\",\"" + IMPORTED_ID_FIELD + "\":\"forged\"}");
 		remote(channel, "org.gecko.itest.installation", "remote~7", "{\"installation\":\"ok\"}");
 		await("the valid one delivered", () -> untyped.size() == 1);
-		settle();
+		quietPeriod();
 		assertThat(untyped).hasSize(1);
 		assertThat(untyped.get(0)).containsEntry("installation", "ok");
-		await("drops counted", () -> r.getDropped().values().stream().mapToLong(Long::longValue).sum() == 6);
-		assertThat(r.getDropped()).containsKeys("wrong type", "required field missing", "field of wrong type", "too large",
+		await("drops counted", () -> dropped(r).values().stream().mapToLong(Long::longValue).sum() == 6);
+		assertThat(dropped(r)).containsKeys("wrong type", "required field missing", "field of wrong type", "too large",
 				"invalid JSON data");
 	}
 
@@ -326,12 +436,11 @@ public class TypedEventBridgeTest {
 		settings.put(STRICT, true);
 		TypedEventRoute r = route(INBOUND_PID, "bridge", settings);
 		List<Map<String, Object>> untyped = untyped(topic);
-		settle();
 		remote(channel, "org.gecko.itest.installation", "remote~1", "{\"installation\":\"x\",\"token\":\"secret\"}");
 		remote(channel, "org.gecko.itest.installation", "remote~2", "{\"installation\":\"ok\"}");
 		await("the valid one delivered", () -> untyped.size() == 1);
 		assertThat(untyped.get(0)).containsEntry("installation", "ok");
-		assertThat(r.getDropped()).containsEntry("fields outside the allow-list", 1L);
+		assertThat(dropped(r)).containsEntry("fields outside the allow-list", 1L);
 	}
 
 	@Test
@@ -343,10 +452,9 @@ public class TypedEventBridgeTest {
 		TypedEventRoute out = route(OUTBOUND_PID, "bridge", installationRoute(topic, channel));
 		List<Map<String, Object>> local = untyped(topic);
 		List<Message> onChannel = collect(channel);
-		settle();
 		remote(channel, "org.gecko.itest.installation", "remote~1", "{\"installation\":\"from remote\"}");
 		await("delivered", () -> local.size() == 1);
-		settle();
+		quietPeriod();
 		assertThat(local).as("delivered once").hasSize(1);
 		assertThat(onChannel).as("only the remote event on the channel").hasSize(1);
 		assertThat(out.getForwarded()).isZero();
@@ -359,14 +467,13 @@ public class TypedEventBridgeTest {
 		TypedEventRoute in = route(INBOUND_PID, "bridge", installationRoute(topic, channel));
 		TypedEventRoute out = route(OUTBOUND_PID, "bridge", installationRoute(topic, channel));
 		List<Map<String, Object>> local = untyped(topic);
-		settle();
 		bus.deliverUntyped(topic, Map.of("installation", "local"));
 		await("published", () -> out.getForwarded() == 1);
-		settle();
+		quietPeriod();
 		assertThat(local).as("only the local event, not its echo").hasSize(1);
 		assertThat(in.getForwarded()).isZero();
 		await("echo counted", () -> in.getEchoes() == 1);
-		assertThat(in.getDropped()).as("an echo is no drop").isEmpty();
+		assertThat(dropped(in)).as("an echo is no drop").isEmpty();
 	}
 
 	@Test
@@ -375,11 +482,10 @@ public class TypedEventBridgeTest {
 		String channel = channel("none");
 		List<Message> onChannel = collect(channel);
 		List<Map<String, Object>> local = untyped(topic);
-		settle();
 		bus.deliverUntyped(topic, Map.of("installation", "x"));
 		remote(channel, "org.gecko.itest.installation", "remote~1", "{\"installation\":\"y\"}");
 		await("local delivery", () -> local.size() == 1);
-		settle();
+		quietPeriod();
 		assertThat(local).hasSize(1);
 		assertThat(onChannel).as("the remote one only").hasSize(1);
 	}
@@ -392,7 +498,7 @@ public class TypedEventBridgeTest {
 		c.update(p);
 		routes.add(c);
 		service(MessageServiceRuntime.class, "(" + MESSAGING_NAME_PROPERTY + "=plain)");
-		settle();
+		quietPeriod();
 		ServiceReference<?>[] refs = context.getServiceReferences(TypedEventRoute.class.getName(), null);
 		assertThat(refs).isNull();
 	}
@@ -407,7 +513,7 @@ public class TypedEventBridgeTest {
 		p.put(MESSAGING_TARGET, "(" + MESSAGING_NAME_PROPERTY + "=bridge)");
 		c.update(p);
 		routes.add(c);
-		settle();
+		quietPeriod();
 		assertThat(context.getServiceReferences(TypedEventRoute.class.getName(), null)).isNull();
 	}
 
