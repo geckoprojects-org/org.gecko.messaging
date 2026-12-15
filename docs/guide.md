@@ -758,7 +758,7 @@ what enters the framework. **Without a route nothing is forwarded**, and a route
 fields of its allow-list.
 
 The instance must announce `cloudEvents` (`cloudEvents=structured` or `binary`). The runtime
-needs a Typed Event implementation, e.g. Aries Typed Event 1.0.1.
+needs a Typed Event 1.1 implementation, e.g. Aries Typed Event 1.1 (tested with 1.1.0-RC1).
 
 **Outbound: a topic goes out.** Example: the installation events of an app store.
 

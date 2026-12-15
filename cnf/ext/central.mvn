@@ -80,9 +80,10 @@ org.eclipse.fennec.bnd:org.eclipse.fennec.osgitest.bnd.library:0.0.9
 
 org.bndtools:org.bndtools.templates.osgi:${bndversion}
 
-# --- Typed Event Service (org.gecko.messaging.typedevent): the API, and Aries for the tests ---
-org.osgi:org.osgi.service.typedevent:1.0.0
-org.apache.aries.typedevent:org.apache.aries.typedevent.bus:1.0.1
+# --- Typed Event Service 1.1 (org.gecko.messaging.typedevent): the API, and Aries for the tests;
+# release candidates until OSGi and Aries release 1.1 ---
+org.osgi:org.osgi.service.typedevent:1.1.0-RC1
+org.apache.aries.typedevent:org.apache.aries.typedevent.bus:1.1.0-RC1
 org.apache.aries.component-dsl:org.apache.aries.component-dsl.component-dsl:1.2.2
 
 # --- JSON of the CloudEvents envelope and of event data (org.gecko.messaging.core) ---

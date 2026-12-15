@@ -49,20 +49,26 @@ import org.osgi.service.typedevent.UntypedEventHandler;
 @Component(configurationPid = OUTBOUND_PID, configurationPolicy = ConfigurationPolicy.REQUIRE, service = {})
 public final class OutboundRoute implements UntypedEventHandler, TypedEventRoute {
 
-	private final MessagePublisher publisher;
-	private final RouteSettings settings;
-	private final String source;
-	private final Integer qos;
-	private final Drops drops;
 	private final AtomicLong forwarded = new AtomicLong();
-	private final ServiceRegistration<?> registration;
+	/** Static and mandatory: bound before {@link #activate}. */
+	private MessagePublisher publisher;
+	private Map<String, Object> instance;
+	private RouteSettings settings;
+	private String source;
+	private Integer qos;
+	private Drops drops;
+	private ServiceRegistration<?> registration;
+
+	@Reference(name = "messaging")
+	void bindMessaging(MessagePublisher publisher, Map<String, Object> properties) {
+		this.publisher = publisher;
+		this.instance = properties;
+	}
 
 	@Activate
-	public OutboundRoute(BundleContext context, Map<String, Object> properties,
-			@Reference(name = "messaging") Map.Entry<Map<String, Object>, MessagePublisher> messaging) {
-		this.publisher = messaging.getValue();
+	void activate(BundleContext context, Map<String, Object> properties) {
 		this.settings = new RouteSettings(properties);
-		Routes.requireCloudEvents(messaging.getKey());
+		Routes.requireCloudEvents(instance);
 		Object node = properties.get(NODE_ID);
 		this.source = node != null && !node.toString().isBlank() ? node.toString() : context.getProperty(Constants.FRAMEWORK_UUID);
 		Object q = properties.get(QOS);

@@ -64,12 +64,12 @@
 	slf4j.api;version='[2.0.17,2.0.18)',\
 	slf4j.simple;version='[2.0.17,2.0.18)',\
 	org.apache.aries.component-dsl.component-dsl;version='[1.2.2,1.2.3)',\
-	org.apache.aries.typedevent.bus;version='[1.0.1,1.0.2)',\
 	org.gecko.messaging.typedevent;version=snapshot,\
-	org.osgi.service.typedevent;version='[1.0.0,1.0.1)',\
 	org.osgi.util.converter;version='[1.0.9,1.0.10)',\
 	org.apache.felix.http.jetty12;version='[2.0.10,2.0.11)',\
 	org.apache.felix.http.servlet-api;version='[6.1.0,6.1.1)',\
 	org.gecko.messaging.sse;version=snapshot,\
 	org.eclipse.jetty.io;version='[12.1.14,12.1.15)',\
-	com.grack.nanojson;version='[1.10.0,1.10.1)'
+	com.grack.nanojson;version='[1.10.0,1.10.1)',\
+	org.apache.aries.typedevent.bus;version='[1.1.0,1.1.1)',\
+	org.osgi.service.typedevent;version='[1.1.0,1.1.1)'

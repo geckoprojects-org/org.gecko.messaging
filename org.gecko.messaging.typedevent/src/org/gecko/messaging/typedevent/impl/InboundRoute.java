@@ -36,6 +36,7 @@ import org.osgi.service.component.annotations.ConfigurationPolicy;
 import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Reference;
 import org.osgi.service.typedevent.TypedEventBus;
+import org.osgi.service.typedevent.TypedEventPublisher;
 import org.osgi.util.pushstream.PushStream;
 
 /**
@@ -47,22 +48,33 @@ import org.osgi.util.pushstream.PushStream;
 @Component(configurationPid = INBOUND_PID, configurationPolicy = ConfigurationPolicy.REQUIRE, service = {})
 public final class InboundRoute implements TypedEventRoute {
 
-	private final TypedEventBus bus;
-	private final RouteSettings settings;
-	private final Drops drops;
 	private final AtomicLong forwarded = new AtomicLong();
 	private final AtomicLong echoes = new AtomicLong();
-	private final PushStream<Message> stream;
-	private final ServiceRegistration<TypedEventRoute> registration;
+	/** Static and mandatory: bound before {@link #activate}. */
+	private MessageSubscription subscription;
+	private Map<String, Object> instance;
+	@Reference
+	private TypedEventBus bus;
+	/** Typed Event 1.1: one publisher per route, delivery in the order received. */
+	private TypedEventPublisher<Object> publisher;
+	private RouteSettings settings;
+	private Drops drops;
+	private PushStream<Message> stream;
+	private ServiceRegistration<TypedEventRoute> registration;
+
+	@Reference(name = "messaging")
+	void bindMessaging(MessageSubscription subscription, Map<String, Object> properties) {
+		this.subscription = subscription;
+		this.instance = properties;
+	}
 
 	@Activate
-	public InboundRoute(BundleContext context, Map<String, Object> properties,
-			@Reference(name = "messaging") Map.Entry<Map<String, Object>, MessageSubscription> messaging, @Reference TypedEventBus bus) {
-		this.bus = bus;
+	void activate(BundleContext context, Map<String, Object> properties) {
 		this.settings = new RouteSettings(properties);
-		Routes.requireCloudEvents(messaging.getKey());
+		Routes.requireCloudEvents(instance);
+		this.publisher = bus.createPublisher(settings.topic);
 		this.drops = new Drops("Inbound route " + settings.channel + " -> " + settings.topic);
-		this.stream = messaging.getValue().subscribe(settings.channel);
+		this.stream = subscription.subscribe(settings.channel);
 		stream.forEach(m -> {
 			try {
 				receive(m);
@@ -79,6 +91,7 @@ public final class InboundRoute implements TypedEventRoute {
 	@Deactivate
 	void deactivate() {
 		stream.close();
+		publisher.close();
 		try {
 			registration.unregister();
 		} catch (IllegalStateException e) {
@@ -143,7 +156,7 @@ public final class InboundRoute implements TypedEventRoute {
 			}
 		});
 		allowed.put(IMPORTED_ID_FIELD, event.getId());
-		bus.deliverUntyped(settings.topic, allowed);
+		publisher.deliverUntyped(allowed);
 		forwarded.incrementAndGet();
 	}
 

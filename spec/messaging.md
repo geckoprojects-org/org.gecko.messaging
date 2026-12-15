@@ -1288,7 +1288,7 @@ framework is configuration.
 
 | Factory PID | Direction |
 |---|---|
-| `org.gecko.messaging.typedevent.in` (`INBOUND_PID`) | subscribes to `channel`, delivers on `topic` with `TypedEventBus.deliverUntyped` |
+| `org.gecko.messaging.typedevent.in` (`INBOUND_PID`) | subscribes to `channel`, delivers on `topic` through one `TypedEventPublisher` per route (Typed Event 1.1), in the order received |
 | `org.gecko.messaging.typedevent.out` (`OUTBOUND_PID`) | an `UntypedEventHandler` on `topic` publishes to `channel` |
 
 | Key | Required | Meaning |
@@ -1351,7 +1351,8 @@ and `getDropped` per reason) with the route's configuration and
 **Delivery.** At-most-once or at-least-once as the instance's QoS allows; order per route as far
 as the protocol keeps it — `seq` serves gap detection, not a global order. An event published on
 a topic before its outbound route is registered with the bus is not forwarded. Request and
-response through typed events, wildcards in routes and Typed Event 1.1 history are not in scope.
+response through typed events, wildcards in routes and the Typed Event 1.1 history are not in scope.
+The bridge requires Typed Event 1.1 (`createPublisher`); tested with Aries Typed Event 1.1.0-RC1.
 
 Tests: unit tests in the bundle (`FieldsTest`; the JSON in core, `JsonTest`); `TypedEventBridgeTest` in
 `org.gecko.messaging.typedevent.itest`, run with memory (`itest.bndrun`), MQTT 5
