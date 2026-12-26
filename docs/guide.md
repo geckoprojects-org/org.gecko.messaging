@@ -198,8 +198,8 @@ Receive window per binding: `receiveMaximum` (mqtt, default 100), `prefetch` (am
 | Key | Default | Meaning |
 |---|---|---|
 | `publishAwaitConnection` | `0` (off) | ms a single publish waits for the connection instead of failing at once |
-| `publishAwaitMessages` | `100` | messages that may wait at once |
-| `publishAwaitBytes` | `1048576` | payload bytes that may wait at once |
+| `publishAwaitMessages` | `100` | messages that may wait at once, also responses waiting for the send window |
+| `publishAwaitBytes` | `1048576` | payload bytes that may wait at once, also of such responses |
 | `streamPublishAwaitConnection` | `false` | a stream publish waits while disconnected instead of failing its messages |
 
 ### 3.5 Reply-to and sessions

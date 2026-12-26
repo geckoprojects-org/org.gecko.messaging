@@ -299,7 +299,7 @@ final class ReplyToWhiteboard {
 		try {
 			if (b.session) {
 				SessionResponder.open(instance, (ReplyToSessionHandler) b.handler, request, b.sessionChannelPrefix, b.sessions,
-						() -> responseBuilder(request, reply), () -> instance.publish(
+						() -> responseBuilder(request, reply), () -> instance.publishControl(
 								responseBuilder(request, reply).header(HEADER_REPLY_ERROR, RESPONDER_FAILED).buildMessage(), null));
 				return;
 			}
@@ -319,12 +319,12 @@ final class ReplyToWhiteboard {
 				// wait there for the window, which that very thread frees.
 				instance.workers().execute(() -> instance.publish(responses.map(m -> marked(instance, m)), null).onSuccess(n -> {
 					MessageContextBuilder end = responseBuilder(request, reply).header(HEADER_REPLY_COMPLETE, Boolean.TRUE);
-					instance.publish(end.buildMessage(), null);
+					instance.publishControl(end.buildMessage(), null);
 				}).onFailure(t -> {
 					LOG.log(Level.WARNING, "The responses of reply-to handler " + b.reference + " failed", t);
 					MessageContextBuilder end = responseBuilder(request, reply).header(HEADER_REPLY_COMPLETE, Boolean.TRUE)
 							.header(HEADER_REPLY_ERROR, RESPONDER_FAILED);
-					instance.publish(end.buildMessage(), null);
+					instance.publishControl(end.buildMessage(), null);
 				}));
 			} else {
 				Message response;
@@ -334,13 +334,13 @@ final class ReplyToWhiteboard {
 					LOG.log(Level.WARNING, "Reply-to handler " + b.reference + " failed", e);
 					if (reply != null) {
 						// the requester learns of the failure now, not when its timeout ends
-						instance.publish(responseBuilder(request, reply).header(HEADER_REPLY_ERROR, RESPONDER_FAILED).buildMessage(),
+						instance.publishResponse(responseBuilder(request, reply).header(HEADER_REPLY_ERROR, RESPONDER_FAILED).buildMessage(),
 								null);
 					}
 					return;
 				}
 				if (response != null && reply != null) {
-					instance.publish(marked(instance, response), null).onFailure(
+					instance.publishResponse(marked(instance, response), null).onFailure(
 							t -> LOG.log(Level.WARNING, "Could not publish the response of " + b.reference, t));
 				}
 			}

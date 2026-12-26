@@ -17,7 +17,9 @@ import static java.util.Objects.requireNonNull;
 import static org.gecko.messaging.api.MessagingConstants.*;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -58,6 +60,7 @@ import org.gecko.messaging.api.runtime.ConnectionState;
 import org.gecko.messaging.core.memory.InMemoryBroker;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.ServiceReference;
+import org.osgi.util.promise.Deferred;
 import org.osgi.util.promise.Promise;
 import org.osgi.util.promise.PromiseFactory;
 import org.osgi.util.pushstream.PushEvent;
@@ -127,6 +130,12 @@ public abstract class AbstractMessagingInstance {
 	private final Object sendLock = new Object();
 	/** Guarded by sendLock. */
 	private int streamOutstanding;
+	/** Control messages waiting for room in the send window, before any stream. Guarded by sendLock. */
+	private final Deque<Control> waitingControls = new ArrayDeque<>();
+
+	/** A control message that waits for room in the send window. */
+	private record Control(Message message, MessageContext context, Deferred<Void> result) {
+	}
 	private final AtomicLong streamPublishFailures = new AtomicLong();
 	/** Single publishes waiting for the connection, {@code publishAwaitConnection}. */
 	private final PublishWait publishWait;
@@ -1001,7 +1010,7 @@ public abstract class AbstractMessagingInstance {
 	 */
 	boolean acquireSend() throws InterruptedException {
 		synchronized (sendLock) {
-			while (streamOutstanding >= publishWindow()) {
+			while (streamOutstanding >= publishWindow() || !waitingControls.isEmpty()) {
 				if (isStopped()) {
 					return false;
 				}
@@ -1019,7 +1028,7 @@ public abstract class AbstractMessagingInstance {
 	 */
 	boolean tryAcquireSend() {
 		synchronized (sendLock) {
-			if (streamOutstanding >= publishWindow()) {
+			if (streamOutstanding >= publishWindow() || !waitingControls.isEmpty()) {
 				return false;
 			}
 			streamOutstanding++;
@@ -1027,12 +1036,85 @@ public abstract class AbstractMessagingInstance {
 		}
 	}
 
-	/** A message of a stream publish, or one that waited for the connection, was handed over or failed. */
+	/**
+	 * Publishes a control message of the implementation within the send window. Streams may fill
+	 * the window, and the protocol refuses a message beyond it: the control message then waits, on
+	 * no thread, and goes out before the next message of a stream. Control messages keep their
+	 * order.
+	 *
+	 * @param message the message
+	 * @param context the context, {@code null} for the message's
+	 * @return the promise of the hand-over
+	 */
+	Promise<Void> publishControl(Message message, MessageContext context) {
+		Control c = new Control(message, context, promises.deferred());
+		synchronized (sendLock) {
+			waitingControls.add(c);
+		}
+		sendControls();
+		return c.result().getPromise();
+	}
+
+	/**
+	 * Publishes the response to a request as {@link #publishControl(Message, MessageContext)}, but
+	 * bounded: requests are remote input, and their responses hold memory while they wait. With
+	 * {@code publishAwaitMessages} messages or {@code publishAwaitBytes} payload bytes waiting it
+	 * fails at once.
+	 *
+	 * @param message the response
+	 * @param context the context, {@code null} for the message's
+	 * @return the promise of the hand-over
+	 */
+	Promise<Void> publishResponse(Message message, MessageContext context) {
+		Control c = new Control(message, context, promises.deferred());
+		synchronized (sendLock) {
+			int waiting = waitingControls.size();
+			long bytes = waitingControls.stream().mapToLong(w -> w.message().payload().remaining()).sum();
+			if (waiting >= publishWait.maxMessages() || waiting > 0 && bytes + message.payload().remaining() > publishWait.maxBytes()) {
+				return promises.failed(new MessagingException("The send window of messaging instance " + config.name()
+						+ " is full and " + waiting + " messages of " + bytes + " bytes wait already"));
+			}
+			// under the same lock as the check: responses come from several workers at once
+			waitingControls.add(c);
+		}
+		sendControls();
+		return c.result().getPromise();
+	}
+
+	/** Sends the waiting control messages the window has room for. */
+	private void sendControls() {
+		while (true) {
+			Control c;
+			synchronized (sendLock) {
+				if (waitingControls.isEmpty() || streamOutstanding >= publishWindow()) {
+					return;
+				}
+				c = waitingControls.poll();
+				streamOutstanding++;
+			}
+			// what waits for the connection takes its own room in the window once it goes out
+			boolean waits = publishWait.enabled() && (!isConnected() || !ready || publishWait.hasWaiting());
+			if (waits) {
+				releaseSend();
+			}
+			Promise<Void> p = publish(c.message(), c.context());
+			if (!waits) {
+				p.onResolve(this::releaseSend);
+			}
+			c.result().resolveWith(p);
+		}
+	}
+
+	/**
+	 * A message of a stream publish, a control message, or one that waited for the connection, was
+	 * handed over or failed.
+	 */
 	void releaseSend() {
 		synchronized (sendLock) {
 			streamOutstanding--;
 			sendLock.notifyAll();
 		}
+		sendControls();
 		if (publishWait.enabled() && publishWait.hasWaiting()) {
 			publishWait.send();
 		}

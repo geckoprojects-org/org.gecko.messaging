@@ -143,7 +143,7 @@ final class SessionResponder {
 		long period = Math.max(1, lease / 3);
 		timer = instance.scheduler().scheduleWithFixedDelay(this::keep, period, period, TimeUnit.MILLISECONDS);
 		lastSent = System.nanoTime();
-		instance.publish(instance.newBuilder().buildMessage(), instance.newBuilder().channel(replyChannel).correlationId(id)
+		instance.publishControl(instance.newBuilder().buildMessage(), instance.newBuilder().channel(replyChannel).correlationId(id)
 				.header(HEADER_SESSION, "accept").header(HEADER_SESSION_CHANNEL, channel).header(HEADER_SESSION_LEASE, lease)
 				.header(HEADER_REPLY_EXCHANGE, Boolean.TRUE)
 				.buildContext()).onFailure(t -> end(t, false));
@@ -263,7 +263,7 @@ final class SessionResponder {
 		// the session's addressing wins over what the application's message carries
 		b.channel(replyChannel).correlationId(id).header(HEADER_SESSION, null).header(HEADER_REPLY_ERROR, null)
 				.header(HEADER_SESSION_REASON, reason.getReason()).header(HEADER_REPLY_EXCHANGE, Boolean.TRUE);
-		instance.publish(b.buildMessage(), null).onFailure(t -> LOG.log(Level.FINE, "Session " + id + ": could not send its end", t));
+		instance.publishControl(b.buildMessage(), null).onFailure(t -> LOG.log(Level.FINE, "Session " + id + ": could not send its end", t));
 	}
 
 	private void keep() {
@@ -287,7 +287,7 @@ final class SessionResponder {
 		if ("close".equals(kind)) {
 			b.header(HEADER_SESSION_COUNT, sent.get());
 		}
-		instance.publish(instance.newBuilder().buildMessage(), b.buildContext())
+		instance.publishControl(instance.newBuilder().buildMessage(), b.buildContext())
 				.onFailure(t -> LOG.log(Level.FINE, "Session " + id + ": could not send " + kind, t));
 	}
 

@@ -460,7 +460,7 @@ final class SessionClient implements MessagingSession {
 		if (credit != null) {
 			b.header(HEADER_SESSION_CREDIT, credit);
 		}
-		instance.publish(instance.newBuilder().buildMessage(), b.buildContext())
+		instance.publishControl(instance.newBuilder().buildMessage(), b.buildContext())
 				.onFailure(t -> LOG.log(Level.FINE, "Session " + id + ": could not send " + kind, t));
 	}
 
