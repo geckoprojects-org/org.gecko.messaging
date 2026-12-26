@@ -293,6 +293,12 @@ public final class MessagingConstants {
 	 */
 	public static final String HEADER_SESSION_CREDIT = "replysessioncredit";
 
+	/**
+	 * Header of a responder's {@code close}: the messages of its stream it sent before, so that the
+	 * requester notices when some were lost on the way.
+	 */
+	public static final String HEADER_SESSION_COUNT = "replysessioncount";
+
 	/** Header of an {@code open} and an {@code accept}: the lease in milliseconds. */
 	public static final String HEADER_SESSION_LEASE = "replysessionlease";
 

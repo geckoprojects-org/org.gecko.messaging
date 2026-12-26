@@ -577,6 +577,13 @@ How a session runs:
 | `maxSessions` reached | `openSession` fails with `MessagingException` |
 | reply channel not allowed by the responder | no answer: `openSession` fails after the reply timeout |
 | lease runs out | `TimeoutException` |
+| handler's stream ends, but messages were lost on the way | the messages that arrived, then `MessagingException` "2 of 3 messages received" from `receive()` and `closed()` |
+
+The responder says at the end how many messages it sent, so a loss does not look like a normal
+end. This holds for a receive buffer that waits or fails (`BLOCK`, `FAIL`), also with QoS 0. With
+`DISCARD_OLDEST` gaps are expected, and the session ends normally. Before it fails, the requester
+waits up to about a lease for late messages. The check comes at the end and does not say which
+message is missing.
 
 ### 9.2 Lease and limits
 

@@ -36,7 +36,8 @@ import org.osgi.util.promise.Promise;
 
 /**
  * The end of a session when the protocol keeps no order between the control and the receive
- * subscription (#49): the test is the broker and delivers to each of them by hand.
+ * subscription (#49), or loses messages (#51): the test is the broker and delivers to each of
+ * them by hand.
  */
 class SessionClientTest {
 
@@ -52,11 +53,16 @@ class SessionClientTest {
 
 	@BeforeEach
 	void open() throws Exception {
+		open("BLOCK");
+	}
+
+	private void open(String queuePolicy) throws Exception {
 		instance = new ByHand();
 		instance.startStandalone();
 		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
 		Promise<MessagingSession> opened = SessionClient.open(instance, instance.newBuilder().channel("s").buildMessage(),
-				instance.newBuilder().channel("s").extensionEntry(EXTENSION_SESSION_LEASE, LEASE).buildContext());
+				instance.newBuilder().channel("s").extensionEntry(EXTENSION_SESSION_LEASE, LEASE)
+						.extensionEntry(EXTENSION_QUEUE_POLICY, queuePolicy).buildContext());
 		await(() -> published.size() == 1);
 		String id = published.get(0).getCorrelationId();
 		deliver(0, id, "", Map.of(HEADER_SESSION, "accept", HEADER_SESSION_CHANNEL, DEFAULT_REPLY_CHANNEL_PREFIX + "c"));
@@ -161,6 +167,89 @@ class SessionClientTest {
 		assertThat(received).containsExactly("v0", "v1", "v2");
 	}
 
+	@Test
+	void aLostValueFailsTheSession() throws Exception {
+		receive(0);
+		value("v0");
+		value("v2");
+		close(0, 3);
+		close(1, 3);
+		assertThat(session.closed().isDone()).as("the missing value may still come").isFalse();
+		assertEnded();
+		assertThat(received).containsExactly("v0", "v2");
+		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("2 of 3 messages");
+		assertThat(session.closed().getFailure()).isSameAs(failure.get());
+	}
+
+	@Test
+	void aLostValueAndALostCloseFailTheSession() throws Exception {
+		receive(0);
+		value("v0");
+		close(0, 2);
+		assertEnded();
+		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("1 of 2 messages");
+	}
+
+	@Test
+	void theCountMayBeAString() throws Exception {
+		receive(0);
+		value("v0");
+		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "close", HEADER_SESSION_COUNT, "1"));
+		assertThat(session.closed().isDone()).isTrue();
+		assertEnded();
+		assertThat(failure.get()).isNull();
+	}
+
+	@Test
+	void aLateValueCompletesTheSession() throws Exception {
+		receive(0);
+		value("v0");
+		close(1, 2);
+		assertThat(session.closed().isDone()).isFalse();
+		value("v1");
+		assertThat(session.closed().isDone()).as("complete: no wait for the lease").isTrue();
+		assertEnded();
+		assertThat(received).containsExactly("v0", "v1");
+		assertThat(failure.get()).isNull();
+	}
+
+	@Test
+	void withAllValuesTheCloseOnTheControlSubscriptionIsEnough() throws Exception {
+		receive(0);
+		value("v0");
+		value("v1");
+		close(0, 2);
+		assertThat(session.closed().isDone()).as("complete: no wait for the lease").isTrue();
+		assertEnded();
+		assertThat(received).containsExactly("v0", "v1");
+		assertThat(failure.get()).isNull();
+	}
+
+	@Test
+	void aFailureOfTheResponderStaysTheFailureWithValuesMissing() throws Exception {
+		receive(0);
+		value("v0");
+		deliver(1, session.getSessionId(), "",
+				Map.of(HEADER_SESSION, "close", HEADER_REPLY_ERROR, "failed", HEADER_SESSION_COUNT, 5));
+		assertEnded();
+		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("The responder failed");
+	}
+
+	@Test
+	void aStreamThatDropsMessagesAcceptsMissingOnes() throws Exception {
+		stop();
+		subscriptions.clear();
+		published.clear();
+		open("DISCARD_OLDEST");
+		receive(0);
+		value("v0");
+		close(1, 5);
+		assertThat(session.closed().isDone()).as("nothing to wait for").isTrue();
+		assertEnded();
+		assertThat(received).containsExactly("v0");
+		assertThat(failure.get()).isNull();
+	}
+
 	private void receive(long millisPerMessage) throws Exception {
 		session.receive().onError(failure::set).onClose(streamEnded::countDown).forEach(m -> {
 			received.add(new String(SimpleMessage.bytes(m), UTF_8));
@@ -186,6 +275,10 @@ class SessionClientTest {
 
 	private void close(int subscription) {
 		deliver(subscription, session.getSessionId(), "", Map.of(HEADER_SESSION, "close"));
+	}
+
+	private void close(int subscription, int count) {
+		deliver(subscription, session.getSessionId(), "", Map.of(HEADER_SESSION, "close", HEADER_SESSION_COUNT, count));
 	}
 
 	private void failed(int subscription) {

@@ -22,6 +22,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -62,6 +63,8 @@ final class SessionResponder {
 	/** The requester's credit: messages it may still receive; used once it granted any. */
 	private final Semaphore credit = new Semaphore(0);
 	private volatile boolean credited;
+	/** Messages of the handler's stream sent, also when the publish failed and was skipped. */
+	private final AtomicLong sent = new AtomicLong();
 
 	private SessionResponder(AbstractMessagingInstance instance, String id, String replyChannel, String channelPrefix, long lease,
 			Set<SessionResponder> open) {
@@ -207,7 +210,9 @@ final class SessionResponder {
 				awaitCredit();
 			}
 			lastSent = System.nanoTime();
-			return ReplyToWhiteboard.marked(instance, m);
+			Message marked = ReplyToWhiteboard.marked(instance, m);
+			sent.incrementAndGet();
+			return marked;
 		}), null).onSuccess(n -> {
 			// onSuccess, not onResolve: a failed stream must not end the session as completed
 			if (!ended.get()) {
@@ -278,6 +283,9 @@ final class SessionResponder {
 				.header(HEADER_REPLY_EXCHANGE, Boolean.TRUE);
 		if (failed) {
 			b.header(HEADER_REPLY_ERROR, ReplyToWhiteboard.RESPONDER_FAILED);
+		}
+		if ("close".equals(kind)) {
+			b.header(HEADER_SESSION_COUNT, sent.get());
 		}
 		instance.publish(instance.newBuilder().buildMessage(), b.buildContext())
 				.onFailure(t -> LOG.log(Level.FINE, "Session " + id + ": could not send " + kind, t));

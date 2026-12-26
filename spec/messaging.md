@@ -864,6 +864,15 @@ carry the header `replysession` and are not delivered to the application:
    `replyerror` — counts when the receive subscription sees it, behind the last message. Seen on
    the control subscription alone it stops sending; the session then ends when the receive
    subscription got nothing for the lease while its buffer was empty.
+   The responder's `close` carries `replysessioncount=n`, the messages of the handler's stream it
+   sent, also those whose publish failed and was skipped (§6.1). The requester counts what the
+   receive subscription gets, before its buffer. With all n received the session ends at once,
+   whichever subscription saw the `close`. With fewer it waits for the rest as above; then
+   `receive()` and `closed()` fail with `MessagingException` (`<m> of <n> messages received`). A
+   failure of the responder stays the failure reported. A receive buffer that drops
+   (`DISCARD_OLDEST`) accepts missing messages: the session ends normally. The last message with a reason
+   (step 6) is not counted and carries no count: its failure is reported anyway. The value MAY be
+   a number or its decimal string. Without the header (an older responder) nothing is checked. A message delivered twice (QoS 1) can hide a lost one.
 6. A handler ends the session with a reason of its own by letting its stream fail with
    `SessionEndedException(reason[, lastMessage])`. The responder publishes the last message (or an
    empty one) on R as an ordinary session message with the header `replysessionreason=<reason>`

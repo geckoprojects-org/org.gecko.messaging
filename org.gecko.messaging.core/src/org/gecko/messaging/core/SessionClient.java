@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -54,7 +55,9 @@ import org.osgi.util.pushstream.PushStream;
  * <p>
  * A protocol may keep no order between the two (AMQP: a queue each). The responder's {@code close}
  * reaches both, and once the receive stream is connected it counts there, behind the last
- * message; on the control subscription it could overtake messages still on their way.
+ * message; on the control subscription it could overtake messages still on their way. The
+ * {@code close} says how many messages there were: with all of them received the session ends at
+ * once, with some missing it waits for them and then fails.
  */
 final class SessionClient implements MessagingSession {
 
@@ -87,7 +90,13 @@ final class SessionClient implements MessagingSession {
 	private volatile long lastSent = System.nanoTime();
 	/** When the receive stream last got a message of the session, or was busy with one. */
 	private volatile long lastReceived = System.nanoTime();
-	/** The responder closed, the receive stream has yet to see it. */
+	/** Messages the receive stream got, those its buffer dropped included. */
+	private final AtomicLong received = new AtomicLong();
+	/** Whether a missing message fails the session: not when the buffer drops some anyway. */
+	private final boolean complete;
+	/** The messages the responder says it sent, {@code -1} if it did not; set before closing. */
+	private volatile long expected = -1;
+	/** The responder closed, the receive stream has yet to see it or to get the last messages. */
 	private volatile boolean closing;
 	/** The failure the responder closed with, {@code null} for a normal end; set before closing. */
 	private volatile Throwable closingFailure;
@@ -108,7 +117,9 @@ final class SessionClient implements MessagingSession {
 				receiveExtensions.put(key, v);
 			}
 		}
-		this.credit = credit(instance, context, receiveExtensions);
+		SubscriptionBuffer buffer = receiveBuffer(instance, receiveExtensions);
+		this.credit = credit(buffer, context);
+		this.complete = !buffer.dropsWhenFull();
 		List<String> more = MessagingConfiguration.prefixes(context.getExtensions().get(EXTENSION_SESSION_CHANNEL_ALLOWED));
 		List<String> allowed = new ArrayList<>(instance.getConfiguration().sessionChannelAllowed());
 		if (more != null) {
@@ -119,14 +130,18 @@ final class SessionClient implements MessagingSession {
 		this.closed = instance.promises().deferred();
 	}
 
+	/** A buffer with the settings of the receive stream, to read them from. */
+	private static SubscriptionBuffer receiveBuffer(AbstractMessagingInstance instance, Map<String, Object> receiveExtensions) {
+		SimpleMessageContextBuilder b = new SimpleMessageContextBuilder();
+		receiveExtensions.forEach(b::extensionEntry);
+		return instance.buffer(b.buildSimple());
+	}
+
 	/**
 	 * The credit: as asked, kept to the receive buffer; by default the buffer when it waits, none
 	 * when it drops.
 	 */
-	private static int credit(AbstractMessagingInstance instance, MessageContext context, Map<String, Object> receiveExtensions) {
-		SimpleMessageContextBuilder b = new SimpleMessageContextBuilder();
-		receiveExtensions.forEach(b::extensionEntry);
-		SubscriptionBuffer buffer = instance.buffer(b.buildSimple());
+	private static int credit(SubscriptionBuffer buffer, MessageContext context) {
 		Long asked = Extensions.number(context.getExtensions().get(EXTENSION_SESSION_CREDIT));
 		if (asked == null) {
 			return buffer.dropsWhenFull() ? 0 : buffer.size();
@@ -203,7 +218,7 @@ final class SessionClient implements MessagingSession {
 		lastSeen = System.nanoTime();
 		MessagingException failure = ReplyToSupport.responderFailure(message);
 		if (failure != null) {
-			closedByResponder(failure);
+			closedByResponder(message, failure);
 			return;
 		}
 		Object kind = message.getContext().getHeaders().get(HEADER_SESSION);
@@ -235,25 +250,54 @@ final class SessionClient implements MessagingSession {
 				// ended meanwhile
 			}
 		} else if ("close".equals(kind)) {
-			closedByResponder(null);
+			closedByResponder(message, null);
 		}
 	}
 
 	/**
 	 * The control subscription saw the end. A connected receive stream ends the session when it
-	 * sees the end itself, after the messages before it; {@link #keep()} does should it never.
+	 * sees the end itself, after the messages before it, or has got as many as the responder sent;
+	 * {@link #keep()} does should neither happen.
 	 */
-	private void closedByResponder(Throwable failure) {
+	private void closedByResponder(Message close, Throwable failure) {
 		SubscriptionHandle h = receiving;
 		if (h == null || h.isClosed()) {
 			end(failure);
 			return;
 		}
+		closing(close, failure);
+	}
+
+	/** Waits for the rest of the messages, unless the receive stream has them all. */
+	private void closing(Message close, Throwable failure) {
 		if (!closing) {
 			lastReceived = System.nanoTime();
 			closingFailure = failure;
+			expected = count(close);
 			closing = true;
 		}
+		endIfAllReceived();
+	}
+
+	/** Called after closing is set and after every message, so that one of the two sees both. */
+	private void endIfAllReceived() {
+		if (closing && expected >= 0 && received.get() >= expected) {
+			end(closingFailure);
+		}
+	}
+
+	/** @return the messages the responder says it sent, {@code -1} if it does not say */
+	private static long count(Message close) {
+		Long n = Extensions.number(close.getContext().getHeaders().get(HEADER_SESSION_COUNT));
+		return n != null && n >= 0 ? n : -1;
+	}
+
+	/** @return the failure for messages lost on the way, {@code null} if none is known to be */
+	private Throwable missing() {
+		long got = received.get();
+		return complete && got < expected
+				? new MessagingException("Session " + id + ": " + got + " of " + expected + " messages received")
+				: null;
 	}
 
 	/** Ends a closing session whose receive stream is gone, or got nothing for the lease. */
@@ -269,7 +313,7 @@ final class SessionClient implements MessagingSession {
 			lastReceived = now;
 		} else if (now - lastReceived > TimeUnit.MILLISECONDS.toNanos(lease)) {
 			LOG.fine(() -> "Session " + id + ": the receive stream did not see the end within the lease");
-			end(closingFailure);
+			end(closingFailure != null ? closingFailure : missing());
 		}
 	}
 
@@ -311,8 +355,13 @@ final class SessionClient implements MessagingSession {
 					Object kind = message.getContext().getHeaders().get(HEADER_SESSION);
 					MessagingException failure = ReplyToSupport.responderFailure(message);
 					if (failure != null || "close".equals(kind)) {
-						// everything before it is in the buffer: the stream delivers that, then ends
-						end(failure);
+						if (failure == null && complete && received.get() < count(message)) {
+							// some are missing: they may still come, sent again after a reconnect
+							closing(message, null);
+						} else {
+							// everything before it is in the buffer: the stream delivers that, then ends
+							end(failure);
+						}
 						return false;
 					}
 					return kind == null;
@@ -321,7 +370,10 @@ final class SessionClient implements MessagingSession {
 				@Override
 				public Throwable endsAfter(Message message) {
 					Object reason = message.getContext().getHeaders().get(HEADER_SESSION_REASON);
-					if (reason == null || !id.equals(message.getContext().getCorrelationId())) {
+					if (reason == null) {
+						// counted only now that it is in the buffer: the end goes behind it
+						received.incrementAndGet();
+						endIfAllReceived();
 						return null;
 					}
 					// the reason is remote input: short and on one line
