@@ -51,6 +51,10 @@ import org.osgi.util.pushstream.PushStream;
  * lease, which every message renews), made before the request goes out, and the receive stream,
  * made when the application connects it — whereupon the responder is told {@code ready} and
  * starts sending.
+ * <p>
+ * A protocol may keep no order between the two (AMQP: a queue each). The responder's {@code close}
+ * reaches both, and once the receive stream is connected it counts there, behind the last
+ * message; on the control subscription it could overtake messages still on their way.
  */
 final class SessionClient implements MessagingSession {
 
@@ -81,6 +85,12 @@ final class SessionClient implements MessagingSession {
 	private volatile String sendChannel;
 	private volatile long lastSeen = System.nanoTime();
 	private volatile long lastSent = System.nanoTime();
+	/** When the receive stream last got a message of the session, or was busy with one. */
+	private volatile long lastReceived = System.nanoTime();
+	/** The responder closed, the receive stream has yet to see it. */
+	private volatile boolean closing;
+	/** The failure the responder closed with, {@code null} for a normal end; set before closing. */
+	private volatile Throwable closingFailure;
 	private volatile SubscriptionHandle control;
 	private volatile SubscriptionHandle receiving;
 	private volatile ScheduledFuture<?> timer;
@@ -193,7 +203,7 @@ final class SessionClient implements MessagingSession {
 		lastSeen = System.nanoTime();
 		MessagingException failure = ReplyToSupport.responderFailure(message);
 		if (failure != null) {
-			end(failure);
+			closedByResponder(failure);
 			return;
 		}
 		Object kind = message.getContext().getHeaders().get(HEADER_SESSION);
@@ -225,13 +235,52 @@ final class SessionClient implements MessagingSession {
 				// ended meanwhile
 			}
 		} else if ("close".equals(kind)) {
-			end(null);
+			closedByResponder(null);
+		}
+	}
+
+	/**
+	 * The control subscription saw the end. A connected receive stream ends the session when it
+	 * sees the end itself, after the messages before it; {@link #keep()} does should it never.
+	 */
+	private void closedByResponder(Throwable failure) {
+		SubscriptionHandle h = receiving;
+		if (h == null || h.isClosed()) {
+			end(failure);
+			return;
+		}
+		if (!closing) {
+			lastReceived = System.nanoTime();
+			closingFailure = failure;
+			closing = true;
+		}
+	}
+
+	/** Ends a closing session whose receive stream is gone, or got nothing for the lease. */
+	private void keepClosing(long now) {
+		SubscriptionHandle h = receiving;
+		if (h.isClosed()) {
+			end(closingFailure);
+			return;
+		}
+		SubscriptionBuffer buffer = h.sink().buffer();
+		if (h.deliveryLock.isLocked() || buffer != null && buffer.buffered() > 0) {
+			// a slow application: the broker may hold back the rest until it took these
+			lastReceived = now;
+		} else if (now - lastReceived > TimeUnit.MILLISECONDS.toNanos(lease)) {
+			LOG.fine(() -> "Session " + id + ": the receive stream did not see the end within the lease");
+			end(closingFailure);
 		}
 	}
 
 	/** Pings when silent, ends the session when the responder is. */
 	private void keep() {
 		long now = System.nanoTime();
+		if (closing) {
+			// the responder is gone: it neither pings nor listens any more
+			keepClosing(now);
+			return;
+		}
 		if (now - lastSeen > TimeUnit.MILLISECONDS.toNanos(lease)) {
 			end(new TimeoutException("No message of the responder within the lease of " + lease + " ms"));
 			return;
@@ -255,9 +304,18 @@ final class SessionClient implements MessagingSession {
 				@Override
 				public boolean deliver(Message message, SubscriptionHandle h) {
 					// the session's own messages, without control
-					return id.equals(message.getContext().getCorrelationId())
-							&& message.getContext().getHeaders().get(HEADER_SESSION) == null
-							&& message.getContext().getHeaders().get(HEADER_REPLY_ERROR) == null;
+					if (!id.equals(message.getContext().getCorrelationId())) {
+						return false;
+					}
+					lastReceived = System.nanoTime();
+					Object kind = message.getContext().getHeaders().get(HEADER_SESSION);
+					MessagingException failure = ReplyToSupport.responderFailure(message);
+					if (failure != null || "close".equals(kind)) {
+						// everything before it is in the buffer: the stream delivers that, then ends
+						end(failure);
+						return false;
+					}
+					return kind == null;
 				}
 
 				@Override
@@ -278,7 +336,8 @@ final class SessionClient implements MessagingSession {
 			}, h -> {
 				receiving = h;
 				if (ended.get()) {
-					closeLater(h, null);
+					// as the session ended, or is about to
+					closed.getPromise().onSuccess(v -> closeLater(h, null)).onFailure(t -> closeLater(h, t));
 				} else {
 					sendControl("ready", credit > 0 ? credit : null);
 				}
@@ -297,7 +356,7 @@ final class SessionClient implements MessagingSession {
 	private void took() {
 		if (taken.incrementAndGet() >= Math.max(1, credit / 2)) {
 			int n = taken.getAndSet(0);
-			if (n > 0 && !ended.get()) {
+			if (n > 0 && !ended.get() && !closing) {
 				sendControl("credit", n);
 			}
 		}
@@ -306,7 +365,7 @@ final class SessionClient implements MessagingSession {
 	@Override
 	public Promise<Void> send(Message message) {
 		String channel = sendChannel;
-		if (channel == null || ended.get()) {
+		if (channel == null || closing || ended.get()) {
 			return instance.promises().failed(new MessagingException("The session " + id + " is not open"));
 		}
 		lastSent = System.nanoTime();
@@ -316,7 +375,7 @@ final class SessionClient implements MessagingSession {
 	@Override
 	public Promise<Long> send(PushStream<? extends Message> messages) {
 		String channel = sendChannel;
-		if (channel == null || ended.get()) {
+		if (channel == null || closing || ended.get()) {
 			messages.close();
 			return instance.promises().failed(new MessagingException("The session " + id + " is not open"));
 		}
@@ -360,7 +419,7 @@ final class SessionClient implements MessagingSession {
 
 	@Override
 	public void close() {
-		if (!ended.get()) {
+		if (!ended.get() && !closing) {
 			sendControl("close");
 		}
 		end(null);

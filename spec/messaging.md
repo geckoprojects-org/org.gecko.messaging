@@ -859,7 +859,11 @@ carry the header `replysession` and are not delivered to the application:
    buffer of `receive()`; on the responder the handler's message stream ends and its returned
    stream is closed. The end of the handler's stream ends the session (`close` to the
    requester); its failure as well, with `replyerror` (the fixed reason, never the exception's
-   text).
+   text). The requester's control and receive subscriptions MAY be delivered without order
+   between them (AMQP: a queue each), so once `receive()` is connected, the end — normal or with
+   `replyerror` — counts when the receive subscription sees it, behind the last message. Seen on
+   the control subscription alone it stops sending; the session then ends when the receive
+   subscription got nothing for the lease while its buffer was empty.
 6. A handler ends the session with a reason of its own by letting its stream fail with
    `SessionEndedException(reason[, lastMessage])`. The responder publishes the last message (or an
    empty one) on R as an ordinary session message with the header `replysessionreason=<reason>`
