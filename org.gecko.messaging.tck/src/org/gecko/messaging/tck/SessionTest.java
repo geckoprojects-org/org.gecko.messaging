@@ -312,6 +312,30 @@ public class SessionTest extends AbstractMessagingTest {
 	}
 
 	@Test
+	void theEndDoesNotOvertakeTheMessagesASlowRequesterHasYetToTake() throws Exception {
+		String channel = tck.channel("session", "lagging");
+		int count = 30;
+		handler(channel, (request, commands, builders) -> streams
+				.streamOf(IntStream.range(0, count).mapToObj(i -> builders.get().content(Tck.bytes("m" + i)).buildMessage())));
+		// no credit and a small waiting buffer: the responder is done long before the requester,
+		// and where each subscription has a queue of its own the end is seen before the messages
+		MessagingSession s = replyTo.openSession(text(channel, "open"),
+				builder().channel(channel).extensionEntry(EXTENSION_SESSION_CREDIT, 0).extensionEntry(EXTENSION_BUFFER_SIZE, 2)
+						.extensionEntry(EXTENSION_QUEUE_POLICY, "BLOCK").extensionEntry(EXTENSION_SESSION_LEASE, 1000L)
+						.buildContext()).getValue();
+		sessions.add(s);
+		List<String> received = new CopyOnWriteArrayList<>();
+		CountDownLatch ended = new CountDownLatch(1);
+		track(s.receive()).onClose(ended::countDown).forEach(m -> {
+			received.add(Tck.text(m));
+			slowly();
+		});
+		assertThat(ended.await(tck.timeout(), TimeUnit.MILLISECONDS)).as("the session ends after all messages").isTrue();
+		assertThat(received).containsExactlyElementsOf(IntStream.range(0, count).mapToObj(i -> "m" + i).toList());
+		assertThat(s.closed().getFailure()).isNull();
+	}
+
+	@Test
 	void aSessionUsesTheReplyChannelItNames() throws Exception {
 		String channel = tck.channel("session", "named");
 		// a tree a broker ACL grants: the consumer reads its own subtree, the provider its own

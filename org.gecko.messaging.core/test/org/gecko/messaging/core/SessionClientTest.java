@@ -1,0 +1,256 @@
+/**
+ * Copyright (c) 2012 - 2026 Data In Motion and others.
+ * All rights reserved.
+ *
+ * This program and the accompanying materials are made
+ * available under the terms of the Eclipse Public License 2.0
+ * which is available at https://www.eclipse.org/legal/epl-2.0/
+ *
+ * SPDX-License-Identifier: EPL-2.0
+ *
+ * Contributors:
+ *     Data In Motion - initial API and implementation
+ */
+package org.gecko.messaging.core;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.gecko.messaging.api.MessagingConstants.*;
+
+import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+
+import org.gecko.messaging.api.MessagingException;
+import org.gecko.messaging.api.replyto.MessagingSession;
+import org.gecko.messaging.api.runtime.ConnectionState;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.osgi.util.promise.Promise;
+
+/**
+ * The end of a session when the protocol keeps no order between the control and the receive
+ * subscription (#49): the test is the broker and delivers to each of them by hand.
+ */
+class SessionClientTest {
+
+	private static final long LEASE = 600;
+
+	private final List<SubscriptionHandle> subscriptions = new CopyOnWriteArrayList<>();
+	private final List<SimpleMessageContext> published = new CopyOnWriteArrayList<>();
+	private final List<String> received = new CopyOnWriteArrayList<>();
+	private final AtomicReference<Throwable> failure = new AtomicReference<>();
+	private final CountDownLatch streamEnded = new CountDownLatch(1);
+	private AbstractMessagingInstance instance;
+	private MessagingSession session;
+
+	@BeforeEach
+	void open() throws Exception {
+		instance = new ByHand();
+		instance.startStandalone();
+		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
+		Promise<MessagingSession> opened = SessionClient.open(instance, instance.newBuilder().channel("s").buildMessage(),
+				instance.newBuilder().channel("s").extensionEntry(EXTENSION_SESSION_LEASE, LEASE).buildContext());
+		await(() -> published.size() == 1);
+		String id = published.get(0).getCorrelationId();
+		deliver(0, id, "", Map.of(HEADER_SESSION, "accept", HEADER_SESSION_CHANNEL, DEFAULT_REPLY_CHANNEL_PREFIX + "c"));
+		session = opened.getValue();
+	}
+
+	@AfterEach
+	void stop() {
+		instance.stop();
+	}
+
+	@Test
+	void aCloseThatOvertakesTheLastValuesWaitsForThem() throws Exception {
+		receive(0);
+		value("v0");
+		close(0);
+		assertThat(session.send(instance.newBuilder().buildMessage()).getFailure()).as("the responder is gone")
+				.isInstanceOf(MessagingException.class);
+		value("v1");
+		value("v2");
+		assertThat(session.closed().isDone()).as("the receive stream did not see the end yet").isFalse();
+		close(1);
+		assertEnded();
+		assertThat(received).containsExactly("v0", "v1", "v2");
+		assertThat(failure.get()).isNull();
+		assertThat(session.closed().getFailure()).isNull();
+	}
+
+	@Test
+	void aFailureThatOvertakesTheLastValuesWaitsForThem() throws Exception {
+		receive(0);
+		failed(0);
+		value("v0");
+		value("v1");
+		failed(1);
+		assertEnded();
+		assertThat(received).containsExactly("v0", "v1");
+		assertThat(failure.get()).isInstanceOf(MessagingException.class);
+		assertThat(session.closed().getFailure()).isInstanceOf(MessagingException.class);
+	}
+
+	@Test
+	void theReceiveStreamMaySeeTheEndFirst() throws Exception {
+		receive(0);
+		value("v0");
+		close(1);
+		assertEnded();
+		close(0);
+		assertThat(received).containsExactly("v0");
+		assertThat(session.closed().getFailure()).isNull();
+	}
+
+	@Test
+	void anEndWithoutAnyValueEndsTheSession() throws Exception {
+		receive(0);
+		close(0);
+		close(1);
+		assertEnded();
+		assertThat(received).isEmpty();
+		assertThat(session.closed().getFailure()).isNull();
+	}
+
+	@Test
+	void aCloseBeforeTheReceiveStreamIsConnectedEndsTheSessionAtOnce() throws Exception {
+		close(0);
+		assertThat(session.closed().isDone()).isTrue();
+		receive(0);
+		assertEnded();
+		assertThat(failure.get()).isNull();
+	}
+
+	@Test
+	void aFailureBeforeTheReceiveStreamIsConnectedReachesIt() throws Exception {
+		failed(0);
+		assertThat(session.closed().isDone()).isTrue();
+		receive(0);
+		assertEnded();
+		assertThat(failure.get()).as("not taken for a normal end").isInstanceOf(MessagingException.class);
+	}
+
+	@Test
+	void anEndTheReceiveStreamNeverSeesEndsTheSessionAfterTheLease() throws Exception {
+		receive(0);
+		value("v0");
+		close(0);
+		assertEnded();
+		assertThat(received).containsExactly("v0");
+		assertThat(session.closed().getFailure()).isNull();
+	}
+
+	@Test
+	void aSlowApplicationIsNotCutOffByTheLease() throws Exception {
+		receive(2 * LEASE);
+		value("v0");
+		value("v1");
+		close(0);
+		// longer than the lease since the last message, but the application is still at them
+		Thread.sleep(LEASE * 5 / 2);
+		value("v2");
+		close(1);
+		assertEnded();
+		assertThat(received).containsExactly("v0", "v1", "v2");
+	}
+
+	private void receive(long millisPerMessage) throws Exception {
+		session.receive().onError(failure::set).onClose(streamEnded::countDown).forEach(m -> {
+			received.add(new String(SimpleMessage.bytes(m), UTF_8));
+			pause(millisPerMessage);
+		});
+	}
+
+	private static void pause(long millis) {
+		try {
+			Thread.sleep(millis);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
+	}
+
+	private void assertEnded() throws InterruptedException {
+		assertThat(streamEnded.await(10, TimeUnit.SECONDS)).as("the receive stream ends").isTrue();
+	}
+
+	private void value(String text) {
+		deliver(1, session.getSessionId(), text, Map.of());
+	}
+
+	private void close(int subscription) {
+		deliver(subscription, session.getSessionId(), "", Map.of(HEADER_SESSION, "close"));
+	}
+
+	private void failed(int subscription) {
+		deliver(subscription, session.getSessionId(), "", Map.of(HEADER_SESSION, "close", HEADER_REPLY_ERROR, "failed"));
+	}
+
+	/** Delivers to the control subscription (0) or the one of the receive stream (1). */
+	private void deliver(int subscription, String id, String text, Map<String, Object> headers) {
+		SubscriptionHandle h = subscriptions.get(subscription);
+		SimpleMessageContextBuilder b = new SimpleMessageContextBuilder().channel(h.channel());
+		b.correlationId(id);
+		headers.forEach(b::header);
+		h.deliver(b.buildSimple(), text.getBytes(UTF_8), null);
+	}
+
+	private static void await(BooleanSupplier condition) throws InterruptedException {
+		long end = System.currentTimeMillis() + 5000;
+		while (!condition.getAsBoolean()) {
+			if (System.currentTimeMillis() > end) {
+				throw new AssertionError("Condition not met in time");
+			}
+			Thread.sleep(5);
+		}
+	}
+
+	/** Records what is published and subscribed, delivers nothing. */
+	private final class ByHand extends AbstractMessagingInstance {
+
+		ByHand() {
+			super("memory", new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "byhand", "uri", "memory://byhand")),
+					List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_HEADERS, FEATURE_REPLY_TO, FEATURE_REPLY_TO_MANY,
+							FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_GENERATE_CORRELATION_ID, FEATURE_GENERATE_REPLY_CHANNEL));
+		}
+
+		@Override
+		protected boolean doConnect(long timeoutMillis) {
+			return false;
+		}
+
+		@Override
+		protected void doDisconnect() {
+			// nothing to disconnect
+		}
+
+		@Override
+		protected boolean isLinkUp() {
+			return true;
+		}
+
+		@Override
+		protected Promise<Void> doPublish(SimpleMessageContext context, ByteBuffer payload) {
+			published.add(context);
+			return promises.resolved(null);
+		}
+
+		@Override
+		protected void doSubscribe(SubscriptionHandle handle) {
+			subscriptions.add(handle);
+		}
+
+		@Override
+		protected void doUnsubscribe(SubscriptionHandle handle) {
+			// the handle drops what still arrives
+		}
+
+	}
+
+}

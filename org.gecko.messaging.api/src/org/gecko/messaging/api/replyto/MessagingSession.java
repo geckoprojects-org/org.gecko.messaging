@@ -64,9 +64,10 @@ public interface MessagingSession extends AutoCloseable {
 	Promise<Long> send(PushStream<? extends Message> messages);
 
 	/**
-	 * @return a promise resolved when the session ended normally, failed when its lease expired
-	 *         or the responder failed; failed with a {@link SessionEndedException} when the
-	 *         responder ended it with a reason of its own
+	 * @return a promise resolved when the session ended normally — with a connected
+	 *         {@link #receive()} stream, once it got every message of the responder —, failed
+	 *         when its lease expired or the responder failed; failed with a
+	 *         {@link SessionEndedException} when the responder ended it with a reason of its own
 	 */
 	Promise<Void> closed();
 
