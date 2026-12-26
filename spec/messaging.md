@@ -162,8 +162,8 @@ listed per binding in §13. Numeric values may be given as numbers or strings.
 | `publishWindow` | int | `100` | Upper bound of the send window of the stream publishes (§6.1); the protocol's limit applies below it. |
 | `streamPublishFailures` | String | `stop` | A failed message of a stream publish ends it (`stop`) or is skipped and counted (`continue`, §6.1). |
 | `publishAwaitConnection` | long ms | `0` (off) | How long a single publish waits for the connection instead of failing at once (§6.2). |
-| `publishAwaitMessages` | int | `100` (min 1) | Messages that may wait for the connection at once (§6.2). |
-| `publishAwaitBytes` | long | `1048576` (1 MiB) | Payload bytes that may wait for the connection at once (§6.2). |
+| `publishAwaitMessages` | int | `100` (min 1) | Messages that may wait for the connection at once (§6.2); also the responses that may wait for the send window (§9.3). |
+| `publishAwaitBytes` | long | `1048576` (1 MiB) | Payload bytes that may wait for the connection at once (§6.2); also of the responses that may wait for the send window (§9.3). |
 | `streamPublishAwaitConnection` | Boolean | `false` | A stream publish waits while the instance is not connected instead of failing its messages (§6.1). |
 | `context.channel` | String | — | Default channel for `subscribe(null)` and publishing without channel. |
 | `context.channelExtension` | String | — | Default channel extension (with `context.channel`). |
@@ -792,6 +792,10 @@ Rules:
   reason MUST NOT carry exception text or other internals of the responder; the failure is
   logged on the responder side.
 - Modifying the service properties rebinds; unregistering unbinds and ends the subscription.
+- A response, the end of a response stream and the answer to a failed handler take part in the
+  send window (§6.1): when streams fill it they wait, on no thread, and go out before a stream's
+  next message. Single responses waiting are bounded by `publishAwaitMessages` and
+  `publishAwaitBytes`; one beyond is not sent (logged).
 - Handlers run on the worker threads. When more than `bufferSize` requests of one handler are in
   flight, the receiving thread runs the handler itself (caller runs), so broker flow control holds
   back further requests.
@@ -855,6 +859,10 @@ carry the header `replysession` and are not delivered to the application:
    sent before the requester listens.
 4. Either side sends `ping` when it has sent nothing for a third of the lease, and ends the
    session when it heard nothing from the other side for the lease (`TimeoutException`).
+   Control messages take part in the send window (§6.1): when streams fill it they wait, on no
+   thread, and go out before a stream's next message. The protocol would refuse them otherwise
+   (MQTT 5: beyond the broker's receive maximum), and a lost `close` is only noticed by the lease. The
+   responses of a reply-to handler wait in the same way (§9.3).
 5. `close` from either side ends the session: on the requester after the messages already in the
    buffer of `receive()`; on the responder the handler's message stream ends and its returned
    stream is closed. The end of the handler's stream ends the session (`close` to the
@@ -864,6 +872,15 @@ carry the header `replysession` and are not delivered to the application:
    `replyerror` — counts when the receive subscription sees it, behind the last message. Seen on
    the control subscription alone it stops sending; the session then ends when the receive
    subscription got nothing for the lease while its buffer was empty.
+   The responder's `close` carries `replysessioncount=n`, the messages of the handler's stream it
+   sent, also those whose publish failed and was skipped (§6.1). The requester counts what the
+   receive subscription gets, before its buffer. With all n received the session ends at once,
+   whichever subscription saw the `close`. With fewer it waits for the rest as above; then
+   `receive()` and `closed()` fail with `MessagingException` (`<m> of <n> messages received`). A
+   failure of the responder stays the failure reported. A receive buffer that drops
+   (`DISCARD_OLDEST`) accepts missing messages: the session ends normally. The last message with a reason
+   (step 6) is not counted and carries no count: its failure is reported anyway. The value MAY be
+   a number or its decimal string. Without the header (an older responder) nothing is checked. A message delivered twice (QoS 1) can hide a lost one.
 6. A handler ends the session with a reason of its own by letting its stream fail with
    `SessionEndedException(reason[, lastMessage])`. The responder publishes the last message (or an
    empty one) on R as an ordinary session message with the header `replysessionreason=<reason>`

@@ -336,6 +336,26 @@ public class SessionTest extends AbstractMessagingTest {
 	}
 
 	@Test
+	void theCloseOfTheResponderCarriesTheNumberOfItsMessages() throws Exception {
+		String channel = tck.channel("session", "count");
+		handler(channel, (request, commands, builders) -> streams.streamOf(
+				Stream.of("f0", "f1", "f2").map(f -> builders.get().content(Tck.bytes(f)).buildMessage())));
+		String named = DEFAULT_REPLY_CHANNEL_PREFIX + tck.channel("session", "count", "reply");
+		List<Message> wire = collect(named);
+		tck.settle();
+		MessagingSession s = replyTo.openSession(text(channel, "open"),
+				builder().channel(channel).replyTo(named).buildContext()).getValue();
+		sessions.add(s);
+		track(s.receive()).forEach(m -> {
+			// the wire is looked at
+		});
+		assertThat(s.closed().getFailure()).isNull();
+		tck.await("the close", () -> wire.stream().anyMatch(m -> "close".equals(m.getContext().getHeaders().get(HEADER_SESSION))));
+		assertThat(wire).filteredOn(m -> "close".equals(m.getContext().getHeaders().get(HEADER_SESSION))).singleElement()
+				.satisfies(m -> assertThat(String.valueOf(m.getContext().getHeaders().get(HEADER_SESSION_COUNT))).isEqualTo("3"));
+	}
+
+	@Test
 	void aSessionUsesTheReplyChannelItNames() throws Exception {
 		String channel = tck.channel("session", "named");
 		// a tree a broker ACL grants: the consumer reads its own subtree, the provider its own

@@ -1,0 +1,102 @@
+/**
+ * Copyright (c) 2012 - 2026 Data In Motion and others.
+ * All rights reserved.
+ *
+ * This program and the accompanying materials are made
+ * available under the terms of the Eclipse Public License 2.0
+ * which is available at https://www.eclipse.org/legal/epl-2.0/
+ *
+ * SPDX-License-Identifier: EPL-2.0
+ *
+ * Contributors:
+ *     Data In Motion - initial API and implementation
+ */
+package org.gecko.messaging.core;
+
+import static org.gecko.messaging.api.MessagingConstants.*;
+
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.osgi.util.promise.Deferred;
+import org.osgi.util.promise.Promise;
+
+/**
+ * An instance without a broker: it records what is published and subscribed and delivers nothing,
+ * the test does. With a {@link #window} a publish stays unconfirmed until the test confirms it,
+ * and one beyond the window is refused, as Paho does beyond the receive maximum of the broker.
+ */
+final class ByHandInstance extends AbstractMessagingInstance {
+
+	/** Most unconfirmed publishes, {@link Integer#MAX_VALUE} to confirm all at once. */
+	volatile int window = Integer.MAX_VALUE;
+	private final List<SubscriptionHandle> subscriptions;
+	private final List<SimpleMessageContext> published;
+	private final List<Deferred<Void>> unconfirmed;
+
+	ByHandInstance(Map<String, Object> config, List<SubscriptionHandle> subscriptions, List<SimpleMessageContext> published,
+			List<Deferred<Void>> unconfirmed) {
+		super("memory", new MessagingConfiguration(properties(config)),
+				List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_HEADERS, FEATURE_REPLY_TO, FEATURE_REPLY_TO_MANY,
+						FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_GENERATE_CORRELATION_ID, FEATURE_GENERATE_REPLY_CHANNEL));
+		this.subscriptions = subscriptions;
+		this.published = published;
+		this.unconfirmed = unconfirmed;
+	}
+
+	private static Map<String, Object> properties(Map<String, Object> config) {
+		Map<String, Object> props = new HashMap<>(config);
+		props.put(MESSAGING_NAME_PROPERTY, "byhand");
+		props.put("uri", "memory://byhand");
+		return props;
+	}
+
+	@Override
+	protected boolean doConnect(long timeoutMillis) {
+		return false;
+	}
+
+	@Override
+	protected void doDisconnect() {
+		// nothing to disconnect
+	}
+
+	@Override
+	protected int protocolSendWindow() {
+		return window;
+	}
+
+	@Override
+	protected boolean isLinkUp() {
+		return true;
+	}
+
+	@Override
+	protected Promise<Void> doPublish(SimpleMessageContext context, ByteBuffer payload) {
+		if (window == Integer.MAX_VALUE) {
+			published.add(context);
+			return promises.resolved(null);
+		}
+		if (unconfirmed.size() >= window) {
+			// as Paho does beyond the receive maximum of the broker
+			throw new IllegalStateException("Too many publishes in progress");
+		}
+		Deferred<Void> confirmed = promises.deferred();
+		unconfirmed.add(confirmed);
+		published.add(context);
+		return confirmed.getPromise();
+	}
+
+	@Override
+	protected void doSubscribe(SubscriptionHandle handle) {
+		subscriptions.add(handle);
+	}
+
+	@Override
+	protected void doUnsubscribe(SubscriptionHandle handle) {
+		// the handle drops what still arrives
+	}
+
+}

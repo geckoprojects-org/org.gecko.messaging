@@ -17,14 +17,15 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.*;
 
-import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Stream;
 
 import org.gecko.messaging.api.MessagingException;
 import org.gecko.messaging.api.replyto.MessagingSession;
@@ -32,11 +33,14 @@ import org.gecko.messaging.api.runtime.ConnectionState;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.osgi.util.promise.Deferred;
 import org.osgi.util.promise.Promise;
+import org.osgi.util.pushstream.PushStreamProvider;
 
 /**
  * The end of a session when the protocol keeps no order between the control and the receive
- * subscription (#49): the test is the broker and delivers to each of them by hand.
+ * subscription (#49), or loses messages (#51): the test is the broker and delivers to each of
+ * them by hand.
  */
 class SessionClientTest {
 
@@ -47,16 +51,23 @@ class SessionClientTest {
 	private final List<String> received = new CopyOnWriteArrayList<>();
 	private final AtomicReference<Throwable> failure = new AtomicReference<>();
 	private final CountDownLatch streamEnded = new CountDownLatch(1);
-	private AbstractMessagingInstance instance;
+	/** Publishes the broker has yet to confirm, with a window. */
+	private final List<Deferred<Void>> unconfirmed = new CopyOnWriteArrayList<>();
+	private ByHandInstance instance;
 	private MessagingSession session;
 
 	@BeforeEach
 	void open() throws Exception {
-		instance = new ByHand();
+		open("BLOCK");
+	}
+
+	private void open(String queuePolicy) throws Exception {
+		instance = new ByHandInstance(Map.of(), subscriptions, published, unconfirmed);
 		instance.startStandalone();
 		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
 		Promise<MessagingSession> opened = SessionClient.open(instance, instance.newBuilder().channel("s").buildMessage(),
-				instance.newBuilder().channel("s").extensionEntry(EXTENSION_SESSION_LEASE, LEASE).buildContext());
+				instance.newBuilder().channel("s").extensionEntry(EXTENSION_SESSION_LEASE, LEASE)
+						.extensionEntry(EXTENSION_QUEUE_POLICY, queuePolicy).buildContext());
 		await(() -> published.size() == 1);
 		String id = published.get(0).getCorrelationId();
 		deliver(0, id, "", Map.of(HEADER_SESSION, "accept", HEADER_SESSION_CHANNEL, DEFAULT_REPLY_CHANNEL_PREFIX + "c"));
@@ -161,6 +172,114 @@ class SessionClientTest {
 		assertThat(received).containsExactly("v0", "v1", "v2");
 	}
 
+	@Test
+	void aLostValueFailsTheSession() throws Exception {
+		receive(0);
+		value("v0");
+		value("v2");
+		close(0, 3);
+		close(1, 3);
+		assertThat(session.closed().isDone()).as("the missing value may still come").isFalse();
+		assertEnded();
+		assertThat(received).containsExactly("v0", "v2");
+		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("2 of 3 messages");
+		assertThat(session.closed().getFailure()).isSameAs(failure.get());
+	}
+
+	@Test
+	void aLostValueAndALostCloseFailTheSession() throws Exception {
+		receive(0);
+		value("v0");
+		close(0, 2);
+		assertEnded();
+		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("1 of 2 messages");
+	}
+
+	@Test
+	void theCountMayBeAString() throws Exception {
+		receive(0);
+		value("v0");
+		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "close", HEADER_SESSION_COUNT, "1"));
+		assertThat(session.closed().isDone()).isTrue();
+		assertEnded();
+		assertThat(failure.get()).isNull();
+	}
+
+	@Test
+	void aLateValueCompletesTheSession() throws Exception {
+		receive(0);
+		value("v0");
+		close(1, 2);
+		assertThat(session.closed().isDone()).isFalse();
+		value("v1");
+		assertThat(session.closed().isDone()).as("complete: no wait for the lease").isTrue();
+		assertEnded();
+		assertThat(received).containsExactly("v0", "v1");
+		assertThat(failure.get()).isNull();
+	}
+
+	@Test
+	void withAllValuesTheCloseOnTheControlSubscriptionIsEnough() throws Exception {
+		receive(0);
+		value("v0");
+		value("v1");
+		close(0, 2);
+		assertThat(session.closed().isDone()).as("complete: no wait for the lease").isTrue();
+		assertEnded();
+		assertThat(received).containsExactly("v0", "v1");
+		assertThat(failure.get()).isNull();
+	}
+
+	@Test
+	void aFailureOfTheResponderStaysTheFailureWithValuesMissing() throws Exception {
+		receive(0);
+		value("v0");
+		deliver(1, session.getSessionId(), "",
+				Map.of(HEADER_SESSION, "close", HEADER_REPLY_ERROR, "failed", HEADER_SESSION_COUNT, 5));
+		assertEnded();
+		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("The responder failed");
+	}
+
+	@Test
+	void aStreamThatDropsMessagesAcceptsMissingOnes() throws Exception {
+		stop();
+		subscriptions.clear();
+		published.clear();
+		open("DISCARD_OLDEST");
+		receive(0);
+		value("v0");
+		close(1, 5);
+		assertThat(session.closed().isDone()).as("nothing to wait for").isTrue();
+		assertEnded();
+		assertThat(received).containsExactly("v0");
+		assertThat(failure.get()).isNull();
+	}
+
+	@Test
+	void aCloseGoesOutBeforeTheNextMessageOfAStreamThatFillsTheSendWindow() throws Exception {
+		instance.window = 2;
+		int before = published.size();
+		// the thread that connects the stream waits for room
+		CompletableFuture<Promise<Long>> sent = CompletableFuture.supplyAsync(() -> instance.publish(new PushStreamProvider().streamOf(
+				Stream.of("a", "b", "c", "d").map(c -> instance.newBuilder().channel(c).buildMessage())), null));
+		await(() -> unconfirmed.size() == 2);
+		session.close();
+		assertThat(published).as("the window is full: the close waits, it is not refused").hasSize(before + 2);
+		unconfirmed.remove(0).resolve(null);
+		await(() -> published.size() == before + 3);
+		assertThat(published.get(before + 2).getHeaders()).containsEntry(HEADER_SESSION, "close");
+		instance.window = Integer.MAX_VALUE;
+		while (!sent.isDone() || !sent.get().isDone()) {
+			if (!unconfirmed.isEmpty()) {
+				unconfirmed.remove(0).resolve(null);
+			}
+			Thread.sleep(1);
+		}
+		assertThat(sent.get().getValue()).isEqualTo(4);
+		assertThat(published.subList(before, published.size())).extracting(SimpleMessageContext::getChannel)
+				.containsExactly("a", "b", DEFAULT_REPLY_CHANNEL_PREFIX + "c", "c", "d");
+	}
+
 	private void receive(long millisPerMessage) throws Exception {
 		session.receive().onError(failure::set).onClose(streamEnded::countDown).forEach(m -> {
 			received.add(new String(SimpleMessage.bytes(m), UTF_8));
@@ -188,6 +307,10 @@ class SessionClientTest {
 		deliver(subscription, session.getSessionId(), "", Map.of(HEADER_SESSION, "close"));
 	}
 
+	private void close(int subscription, int count) {
+		deliver(subscription, session.getSessionId(), "", Map.of(HEADER_SESSION, "close", HEADER_SESSION_COUNT, count));
+	}
+
 	private void failed(int subscription) {
 		deliver(subscription, session.getSessionId(), "", Map.of(HEADER_SESSION, "close", HEADER_REPLY_ERROR, "failed"));
 	}
@@ -209,48 +332,6 @@ class SessionClientTest {
 			}
 			Thread.sleep(5);
 		}
-	}
-
-	/** Records what is published and subscribed, delivers nothing. */
-	private final class ByHand extends AbstractMessagingInstance {
-
-		ByHand() {
-			super("memory", new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "byhand", "uri", "memory://byhand")),
-					List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_HEADERS, FEATURE_REPLY_TO, FEATURE_REPLY_TO_MANY,
-							FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_GENERATE_CORRELATION_ID, FEATURE_GENERATE_REPLY_CHANNEL));
-		}
-
-		@Override
-		protected boolean doConnect(long timeoutMillis) {
-			return false;
-		}
-
-		@Override
-		protected void doDisconnect() {
-			// nothing to disconnect
-		}
-
-		@Override
-		protected boolean isLinkUp() {
-			return true;
-		}
-
-		@Override
-		protected Promise<Void> doPublish(SimpleMessageContext context, ByteBuffer payload) {
-			published.add(context);
-			return promises.resolved(null);
-		}
-
-		@Override
-		protected void doSubscribe(SubscriptionHandle handle) {
-			subscriptions.add(handle);
-		}
-
-		@Override
-		protected void doUnsubscribe(SubscriptionHandle handle) {
-			// the handle drops what still arrives
-		}
-
 	}
 
 }

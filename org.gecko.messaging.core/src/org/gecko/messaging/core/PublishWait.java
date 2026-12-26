@@ -78,6 +78,16 @@ final class PublishWait {
 		return timeout > 0;
 	}
 
+	/** @return the most messages that wait */
+	int maxMessages() {
+		return maxMessages;
+	}
+
+	/** @return the most payload bytes that wait together */
+	long maxBytes() {
+		return maxBytes;
+	}
+
 	/** @return whether messages wait: a new publish must queue behind them */
 	synchronized boolean hasWaiting() {
 		return !waiting.isEmpty();
