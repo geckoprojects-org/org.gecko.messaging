@@ -17,6 +17,7 @@ import static org.gecko.messaging.api.MessagingConstants.*;
 
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -101,17 +102,24 @@ final class SessionResponder {
 			return; // not a session request: nothing to answer to
 		}
 		MessagingConfiguration config = instance.getConfiguration();
-		if (open.size() >= config.number("maxSessions", 16)) {
-			LOG.fine(() -> "Refusing session " + id + ": too many open sessions");
-			refuse.run();
-			return;
-		}
 		long min = config.number("minSessionLease", 1_000);
 		long max = config.number("maxSessionLease", 300_000);
 		Long asked = Extensions.number(request.getContext().getHeaders().get(HEADER_SESSION_LEASE));
 		long lease = Math.min(max, Math.max(min, asked != null ? asked : config.number("sessionLease", 10_000)));
 		SessionResponder s = new SessionResponder(instance, id, reply, channelPrefix, lease, open);
-		open.add(s);
+		boolean full;
+		// in one step: requests are handled by several workers at once
+		synchronized (open) {
+			full = open.size() >= config.number("maxSessions", 16);
+			if (!full) {
+				open.add(s);
+			}
+		}
+		if (full) {
+			LOG.fine(() -> "Refusing session " + id + ": too many open sessions");
+			refuse.run();
+			return;
+		}
 		try {
 			s.start(handler, request, responseBuilders);
 		} catch (Exception e) {
@@ -334,7 +342,11 @@ final class SessionResponder {
 
 	private void closeLater(SubscriptionHandle h, Throwable failure) {
 		if (h != null) {
-			instance.scheduler().execute(() -> instance.closeSubscription(h, failure));
+			try {
+				instance.scheduler().execute(() -> instance.closeSubscription(h, failure));
+			} catch (RejectedExecutionException e) {
+				// the instance stopped and closed its subscriptions itself
+			}
 		}
 	}
 

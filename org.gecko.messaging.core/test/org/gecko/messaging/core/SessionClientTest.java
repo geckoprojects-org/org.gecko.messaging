@@ -345,6 +345,20 @@ class SessionClientTest {
 		assertThat(number(control("ping").getHeaders().get(HEADER_SESSION_CREDIT))).isGreaterThanOrEqualTo(window + window / 2);
 	}
 
+	/** The promises of a session never settled when its instance stopped. */
+	@Test
+	void aSessionEndsWithAFailureWhenItsInstanceStops() throws Exception {
+		receive(0);
+		Promise<MessagingSession> notAccepted = SessionClient.open(instance, instance.newBuilder().channel("s").buildMessage(),
+				instance.newBuilder().channel("s").buildContext());
+
+		instance.stop();
+
+		assertThat(session.closed().getFailure()).as("the session").hasMessageContaining("stopped");
+		assertThat(notAccepted.getFailure()).as("a session not yet accepted").isNotNull();
+		session.close(); // must not throw: the scheduler is gone
+	}
+
 	private void credit(long total) {
 		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "credit", HEADER_SESSION_CREDIT, total));
 	}

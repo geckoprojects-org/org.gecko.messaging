@@ -18,6 +18,8 @@ import static org.gecko.messaging.api.MessagingConstants.*;
 import static org.gecko.messaging.api.replyto.ReplyToSubscriptionConstants.REPLY_TO_SUBSCRIPTION_CHANNEL_PROPERTY;
 
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -27,6 +29,7 @@ import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
 import org.gecko.messaging.api.replyto.ReplyToManySubscriptionHandler;
+import org.gecko.messaging.api.replyto.ReplyToSessionHandler;
 import org.gecko.messaging.api.replyto.ReplyToSingleSubscriptionHandler;
 import org.gecko.messaging.api.runtime.ConnectionState;
 import org.junit.jupiter.api.AfterEach;
@@ -110,6 +113,31 @@ class ReplyToWhiteboardTest {
 		await(() -> published.size() == 3);
 		Thread.sleep(100);
 		assertThat(published).as("the stream's message and two responses").hasSize(3);
+	}
+
+	/** The check of maxSessions and the opening were two steps: requests handled at once opened more. */
+	@Test
+	void requestsArrivingTogetherOpenNoMoreSessionsThanAllowed() throws Exception {
+		instance = new ByHandInstance(Map.of("maxSessions", 4), subscriptions, published, unconfirmed);
+		instance.startStandalone();
+		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
+		whiteboard = new ReplyToWhiteboard(instance, context((ReplyToSessionHandler) (request, messages, builders) -> messages));
+		whiteboard.open();
+		SubscriptionHandle requests = subscriptions.get(0);
+
+		List<CompletableFuture<Void>> senders = new ArrayList<>();
+		for (int i = 0; i < 64; i++) {
+			String id = "s" + i;
+			senders.add(CompletableFuture.runAsync(() -> {
+				SimpleMessageContextBuilder b = new SimpleMessageContextBuilder().channel("requests");
+				b.correlationId(id).replyTo(DEFAULT_REPLY_CHANNEL_PREFIX + "x").header(HEADER_SESSION, "open");
+				requests.deliver(b.buildSimple(), new byte[0], null);
+			}));
+		}
+		CompletableFuture.allOf(senders.toArray(CompletableFuture[]::new)).get(10, TimeUnit.SECONDS);
+		await(() -> published.size() == 64);
+
+		assertThat(published).filteredOn(c -> "accept".equals(c.getHeaders().get(HEADER_SESSION))).as("sessions accepted").hasSize(4);
 	}
 
 	/** Starts an instance with the handler and a window of one, taken by the message of a stream. */

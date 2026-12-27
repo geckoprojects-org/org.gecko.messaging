@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -191,9 +192,10 @@ final class SessionClient implements MessagingSession {
 
 			@Override
 			public void closed(Throwable failure) {
-				if (failure != null) {
-					end(failure);
-				}
+				// Closed by the session itself this comes after its end. Otherwise the instance
+				// stopped or gave up: the session is over, and its promises must say so.
+				end(failure != null ? failure
+						: new MessagingException("Messaging instance " + instance.getName() + " stopped: the session " + id + " ended"));
 			}
 		}, true);
 		MessageContextBuilder b = instance.newBuilder().withContext(ctx).correlationId(id).replyTo(replyChannel)
@@ -523,7 +525,11 @@ final class SessionClient implements MessagingSession {
 	 */
 	private void closeLater(SubscriptionHandle h, Throwable failure) {
 		if (h != null) {
-			instance.scheduler().execute(() -> instance.closeSubscription(h, failure));
+			try {
+				instance.scheduler().execute(() -> instance.closeSubscription(h, failure));
+			} catch (RejectedExecutionException e) {
+				// the instance stopped and closed its subscriptions itself
+			}
 		}
 	}
 

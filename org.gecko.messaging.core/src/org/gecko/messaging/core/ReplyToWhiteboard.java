@@ -130,16 +130,17 @@ final class ReplyToWhiteboard {
 
 			@Override
 			public void modifiedService(ServiceReference<Object> reference, Binding binding) {
-				removedService(reference, binding);
-				Binding b = addingService(reference);
-				if (b == null) {
-					remove(reference);
+				// The tracker keeps the object it tracked first. What the reference is bound to now
+				// is in the map: bound again here, it is another object than the tracked one.
+				unbind(reference);
+				if (instance.targets(reference)) {
+					bind(reference, binding.handler);
 				}
 			}
 
 			@Override
 			public void removedService(ServiceReference<Object> reference, Binding binding) {
-				unbind(binding);
+				unbind(reference);
 				context.ungetService(reference);
 			}
 		};
@@ -263,8 +264,16 @@ final class ReplyToWhiteboard {
 		return Boolean.TRUE.equals(Extensions.bool(context.getHeaders().get(HEADER_REPLY_EXCHANGE)));
 	}
 
+	/** Ends what the reference is bound to now, if anything. */
+	private void unbind(ServiceReference<Object> reference) {
+		Binding b = bindings.remove(reference);
+		if (b != null) {
+			unbind(b);
+		}
+	}
+
 	private void unbind(Binding b) {
-		bindings.remove(b.reference);
+		bindings.remove(b.reference, b);
 		for (SessionResponder s : List.copyOf(b.sessions)) {
 			s.end(null, true);
 		}
