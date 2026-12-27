@@ -381,6 +381,15 @@ final class SessionClient implements MessagingSession {
 
 				@Override
 				public Throwable endsAfter(Message message) {
+					if (credit > 0) {
+						// in the buffer, and the credit bounds what is there: taken as far as the broker is
+						// concerned. Acknowledged only when the application takes it, unread messages of
+						// one session filled the window of the broker for the whole connection.
+						AcknowledgeSupport ack = AcknowledgeSupport.of(message);
+						if (ack != null) {
+							ack.taken();
+						}
+					}
 					Object reason = message.getContext().getHeaders().get(HEADER_SESSION_REASON);
 					if (reason == null) {
 						// counted only now that it is in the buffer: the end goes behind it

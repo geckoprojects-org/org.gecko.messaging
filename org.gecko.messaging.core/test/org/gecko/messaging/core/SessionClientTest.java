@@ -17,6 +17,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.*;
 
+import java.util.concurrent.atomic.AtomicInteger;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
@@ -391,6 +392,43 @@ class SessionClientTest {
 
 		await(() -> control("credit") != null);
 		assertThat(number(control("credit").getHeaders().get(HEADER_SESSION_CREDIT))).isEqualTo(window / 2);
+	}
+
+	/**
+	 * A message of a session was acknowledged when the application took it. Unread ones filled the
+	 * window of the broker (20 with mosquitto), and nothing else arrived on the connection. The
+	 * credit bounds them to the buffer already.
+	 */
+	@Test
+	void theMessagesOfASessionWithCreditAreAcknowledgedWhenTheyReachTheBuffer() throws Exception {
+		CountDownLatch release = new CountDownLatch(1);
+		session.receive().forEach(m -> {
+			try {
+				release.await();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		});
+		await(() -> control("ready") != null);
+		AtomicInteger acknowledged = new AtomicInteger();
+		SubscriptionHandle h = subscriptions.get(1);
+		for (int i = 0; i < 30; i++) {
+			SimpleMessageContextBuilder b = new SimpleMessageContextBuilder().channel(h.channel());
+			h.deliver(b.correlationId(session.getSessionId()).buildSimple(), new byte[0], new Acknowledger() {
+				@Override
+				public void acknowledge() {
+					acknowledged.incrementAndGet();
+				}
+
+				@Override
+				public void reject(boolean requeue) {
+					// not expected
+				}
+			});
+		}
+
+		assertThat(acknowledged).as("30 delivered, the application holds the first").hasValue(30);
+		release.countDown();
 	}
 
 	@Test
