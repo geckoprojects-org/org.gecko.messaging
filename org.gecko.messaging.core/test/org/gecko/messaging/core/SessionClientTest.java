@@ -24,6 +24,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
@@ -37,6 +38,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.osgi.util.promise.Deferred;
 import org.osgi.util.promise.Promise;
+import org.osgi.util.pushstream.PushStream;
 import org.osgi.util.pushstream.PushStreamProvider;
 
 /**
@@ -357,6 +359,26 @@ class SessionClientTest {
 		assertThat(session.closed().getFailure()).as("the session").hasMessageContaining("stopped");
 		assertThat(notAccepted.getFailure()).as("a session not yet accepted").isNotNull();
 		session.close(); // must not throw: the scheduler is gone
+	}
+
+	/** An endless stream went on publishing to a responder that had left, and its promise resolved. */
+	@Test
+	void aStreamSentEndsWithTheSession() throws Exception {
+		AtomicBoolean sourceClosed = new AtomicBoolean();
+		PushStream<Message> endless = new PushStreamProvider().streamOf(Stream.generate(() -> {
+			pause(1);
+			return message("more");
+		})).onClose(() -> sourceClosed.set(true));
+		CompletableFuture<Promise<Long>> sent = CompletableFuture.supplyAsync(() -> session.send(endless));
+		await(() -> sentToResponder() > 3);
+
+		close(0);
+
+		assertThat(sent.get(5, TimeUnit.SECONDS).getFailure()).as("the promise of the send").isNotNull();
+		await(sourceClosed::get);
+		long after = sentToResponder();
+		Thread.sleep(100);
+		assertThat(sentToResponder()).as("nothing more goes to the responder").isEqualTo(after);
 	}
 
 	private void credit(long total) {

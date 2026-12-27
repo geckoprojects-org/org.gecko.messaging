@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -83,6 +84,8 @@ final class SessionClient implements MessagingSession {
 	private final SessionCredit.Grant granting;
 	/** The responder's credit for the messages sent to it; used once it granted any. */
 	private final SessionCredit.Gate sendCredit = new SessionCredit.Gate();
+	/** The streams the application sends, each with whether the session closed it. */
+	private final Map<PushStream<? extends Message>, AtomicBoolean> sending = new ConcurrentHashMap<>();
 	private final Deferred<MessagingSession> opened;
 	private final Deferred<Void> closed;
 	private final AtomicBoolean ended = new AtomicBoolean();
@@ -440,14 +443,25 @@ final class SessionClient implements MessagingSession {
 			messages.close();
 			return instance.promises().failed(new MessagingException("The session " + id + " is not open"));
 		}
+		// the stream is the session's: it ends with it
+		AtomicBoolean cut = new AtomicBoolean();
+		sending.put(messages, cut);
+		if (closing || ended.get()) {
+			sending.remove(messages);
+			messages.close();
+			return instance.promises().failed(new MessagingException("The session " + id + " is not open"));
+		}
 		return instance.publish(messages.map(m -> {
 			// the thread delivering the stream waits while the responder is behind
-			if (!sendCredit.take(lease / 3, () -> closing || ended.get())) {
+			if (closing || ended.get() || !sendCredit.take(lease / 3, () -> closing || ended.get())) {
 				throw new MessagingException("The session " + id + " ended");
 			}
 			lastSent = System.nanoTime();
 			return instance.newBuilder().withContext(toResponder(m.getContext(), channel)).content(m.payload()).buildMessage();
-		}), null);
+		}), null).onResolve(() -> sending.remove(messages)).flatMap(n -> cut.get()
+				// closed here, the stream would end as if the application had sent all of it
+				? instance.promises().failed(new MessagingException("The session " + id + " ended before the stream sent to it"))
+				: instance.promises().resolved(n));
 	}
 
 	private MessageContext toResponder(MessageContext context, String channel) {
@@ -497,6 +511,11 @@ final class SessionClient implements MessagingSession {
 			t.cancel(false);
 		}
 		sendCredit.end();
+		sending.forEach((stream, cut) -> {
+			// nobody listens any more: the source stops, the promise of the send fails
+			cut.set(true);
+			stream.close();
+		});
 		closeLater(control, null);
 		closeLater(receiving, failure);
 		if (failure == null) {

@@ -49,7 +49,7 @@ final class ByHandInstance extends AbstractMessagingInstance {
 	ByHandInstance(Map<String, Object> config, List<SubscriptionHandle> subscriptions, List<SimpleMessageContext> published,
 			List<Deferred<Void>> unconfirmed) {
 		super("memory", new MessagingConfiguration(properties(config)),
-				List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_HEADERS, FEATURE_REPLY_TO, FEATURE_REPLY_TO_MANY,
+				List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_HEADERS, FEATURE_ACKNOWLEDGE, FEATURE_REPLY_TO, FEATURE_REPLY_TO_MANY,
 						FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_GENERATE_CORRELATION_ID, FEATURE_GENERATE_REPLY_CHANNEL));
 		this.subscriptions = subscriptions;
 		this.published = published;

@@ -102,7 +102,10 @@ final class AcknowledgeSupport implements AcknowledgeHandler {
 			return m;
 		} catch (RuntimeException e) {
 			LOG.log(Level.WARNING, "Acknowledgement decision failed on " + h + ", rejecting without re-queue", e);
-			ack.rejectFailed();
+			// A function that accepted and then failed has decided: the acceptance was held back
+			// until the stream takes the message, which it now never does. Told now, or the
+			// message keeps its place in the window of the broker for the life of the subscription.
+			ack.discarded();
 			return null;
 		}
 	}
