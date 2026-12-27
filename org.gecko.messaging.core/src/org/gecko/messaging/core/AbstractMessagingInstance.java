@@ -891,7 +891,8 @@ public abstract class AbstractMessagingInstance {
 	private static void notifyListener(ConnectionListener l, ConnectionEvent e) {
 		try {
 			l.connectionChanged(e);
-		} catch (RuntimeException ex) {
+		} catch (RuntimeException | Error ex) {
+			// an Error too (a class of the listener not found): the other listeners still hear
 			LOG.log(Level.WARNING, "A connection listener failed", ex);
 		}
 	}

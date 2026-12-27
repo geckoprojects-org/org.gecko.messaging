@@ -109,7 +109,7 @@ class SessionClientTest {
 		failed(1);
 		assertEnded();
 		assertThat(received).containsExactly("v0", "v1");
-		assertThat(failure.get()).isInstanceOf(MessagingException.class);
+		assertThat(awaitFailure()).isInstanceOf(MessagingException.class);
 		assertThat(session.closed().getFailure()).isInstanceOf(MessagingException.class);
 	}
 
@@ -186,7 +186,7 @@ class SessionClientTest {
 		assertThat(session.closed().isDone()).as("the missing value may still come").isFalse();
 		assertEnded();
 		assertThat(received).containsExactly("v0", "v2");
-		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("2 of 3 messages");
+		assertThat(awaitFailure()).isInstanceOf(MessagingException.class).hasMessageContaining("2 of 3 messages");
 		assertThat(session.closed().getFailure()).isSameAs(failure.get());
 	}
 
@@ -196,7 +196,7 @@ class SessionClientTest {
 		value("v0");
 		close(0, 2);
 		assertEnded();
-		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("1 of 2 messages");
+		assertThat(awaitFailure()).isInstanceOf(MessagingException.class).hasMessageContaining("1 of 2 messages");
 	}
 
 	@Test
@@ -241,7 +241,7 @@ class SessionClientTest {
 		deliver(1, session.getSessionId(), "",
 				Map.of(HEADER_SESSION, "close", HEADER_REPLY_ERROR, "failed", HEADER_SESSION_COUNT, 5));
 		assertEnded();
-		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("The responder failed");
+		assertThat(awaitFailure()).isInstanceOf(MessagingException.class).hasMessageContaining("The responder failed");
 	}
 
 	@Test
@@ -422,6 +422,18 @@ class SessionClientTest {
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 		}
+	}
+
+	/**
+	 * The failure of the receive stream. A stream runs its close callback before its error callback:
+	 * right after the end the failure may not be set yet.
+	 */
+	private Throwable awaitFailure() throws InterruptedException {
+		long end = System.currentTimeMillis() + 2000;
+		while (failure.get() == null && System.currentTimeMillis() < end) {
+			Thread.sleep(2);
+		}
+		return failure.get();
 	}
 
 	private void assertEnded() throws InterruptedException {
