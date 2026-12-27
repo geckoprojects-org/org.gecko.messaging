@@ -17,6 +17,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.*;
 import static org.gecko.messaging.api.replyto.ReplyToSubscriptionConstants.REPLY_TO_SUBSCRIPTION_CHANNEL_PROPERTY;
 
+import java.nio.ByteBuffer;
+import java.util.stream.IntStream;
+import java.util.concurrent.CountDownLatch;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.concurrent.TimeUnit;
@@ -138,6 +141,118 @@ class ReplyToWhiteboardTest {
 		await(() -> published.size() == 64);
 
 		assertThat(published).filteredOn(c -> "accept".equals(c.getHeaders().get(HEADER_SESSION))).as("sessions accepted").hasSize(4);
+	}
+
+	/** A requester of before the totals: its increments add up, and it gets no credit it would not keep to. */
+	@Test
+	void aRequesterThatKnowsNoTotalsIsServedAsBefore() throws Exception {
+		String channel = openSession(Map.of(HEADER_SESSION, "open"), 10);
+		assertThat(accept().getHeaders()).doesNotContainKey(HEADER_SESSION_GRANTED).doesNotContainKey(HEADER_SESSION_CREDIT);
+
+		session(channel, Map.of(HEADER_SESSION, "ready", HEADER_SESSION_CREDIT, 2));
+		awaitResponses(2);
+		session(channel, Map.of(HEADER_SESSION, "credit", HEADER_SESSION_CREDIT, 2));
+		awaitResponses(4);
+		session(channel, Map.of(HEADER_SESSION, "ping"));
+		for (int i = 0; i < 2000; i++) {
+			session(channel, Map.of());
+		}
+		Thread.sleep(100);
+
+		assertThat(responses()).as("two and two more").isEqualTo(4);
+		assertThat(control("close")).as("more than any window, and the session goes on").isNull();
+		assertThat(published).as("no credit for a requester that would not read it")
+				.noneMatch(c -> c.getHeaders().containsKey(HEADER_SESSION_GRANTED));
+	}
+
+	@Test
+	void aRequesterThatKnowsTotalsIsGrantedCreditAndItsTotalsCount() throws Exception {
+		String channel = openSession(Map.of(HEADER_SESSION, "open", HEADER_SESSION_GRANTED, 0), 10);
+		long window = Extensions.number(accept().getHeaders().get(HEADER_SESSION_GRANTED));
+		assertThat(window).as("the buffer of the handler").isPositive();
+
+		session(channel, Map.of(HEADER_SESSION, "ready", HEADER_SESSION_GRANTED, 2, HEADER_SESSION_CREDIT, 2));
+		awaitResponses(2);
+		// repeated: the total counts, the increment beside it does not
+		session(channel, Map.of(HEADER_SESSION, "credit", HEADER_SESSION_GRANTED, 2, HEADER_SESSION_CREDIT, 2));
+		session(channel, Map.of(HEADER_SESSION, "ping", HEADER_SESSION_GRANTED, 2));
+		Thread.sleep(200);
+		assertThat(responses()).isEqualTo(2);
+		session(channel, Map.of(HEADER_SESSION, "ping", HEADER_SESSION_GRANTED, 3));
+		awaitResponses(3);
+
+		// the handler holds one message, which it took: the window and that one are granted
+		for (int i = 0; i < window + 2; i++) {
+			session(channel, Map.of());
+		}
+		await(() -> control("close") != null);
+		assertThat(control("close").getHeaders()).as("more than granted").containsKey(HEADER_REPLY_ERROR);
+	}
+
+	/** The 0 of the open is a mark, not a limit: a requester whose buffer drops names no credit at all. */
+	@Test
+	void aRequesterThatNamesNoCreditIsSentToWithoutAny() throws Exception {
+		String channel = openSession(Map.of(HEADER_SESSION, "open", HEADER_SESSION_GRANTED, 0), 10);
+
+		session(channel, Map.of(HEADER_SESSION, "ready"));
+
+		awaitResponses(10);
+	}
+
+	/** Opens the session {@code s1} with a handler that takes nothing and answers with a stream; @return its channel */
+	private String openSession(Map<String, Object> open, int responses) throws Exception {
+		instance = new ByHandInstance(Map.of(), subscriptions, published, unconfirmed);
+		instance.startStandalone();
+		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
+		CountDownLatch never = new CountDownLatch(1);
+		whiteboard = new ReplyToWhiteboard(instance, context((ReplyToSessionHandler) (request, messages, builders) -> {
+			messages.forEach(m -> {
+				try {
+					never.await();
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			});
+			return new PushStreamProvider().streamOf(IntStream.range(0, responses).mapToObj(i -> builders.get().content(ByteBuffer.wrap(new byte[] { (byte) i })).buildMessage()));
+		}));
+		whiteboard.open();
+		SimpleMessageContextBuilder b = new SimpleMessageContextBuilder().channel("requests");
+		b.correlationId("s1").replyTo(DEFAULT_REPLY_CHANNEL_PREFIX + "x").headers(open);
+		subscriptions.get(0).deliver(b.buildSimple(), new byte[0], null);
+		await(() -> accept() != null);
+		String channel = accept().getHeaders().get(HEADER_SESSION_CHANNEL).toString();
+		await(() -> subscriptions.stream().anyMatch(h -> channel.equals(h.context().getChannel())));
+		return channel;
+	}
+
+	/** Delivers a message of the requester on the channel of the session. */
+	private void session(String channel, Map<String, Object> headers) {
+		SubscriptionHandle h = subscriptions.stream().filter(x -> channel.equals(x.context().getChannel())).findFirst().orElseThrow();
+		h.deliver(new SimpleMessageContextBuilder().channel(channel).correlationId("s1").headers(headers).buildSimple(), new byte[0], null);
+	}
+
+	private SimpleMessageContext accept() {
+		return control("accept");
+	}
+
+	private SimpleMessageContext control(String kind) {
+		return published.stream().filter(c -> kind.equals(c.getHeaders().get(HEADER_SESSION))).findFirst().orElse(null);
+	}
+
+	/** @return the messages of the handler's stream sent to the requester */
+	private long responses() {
+		return published.stream().filter(c -> c.getHeaders().get(HEADER_SESSION) == null).count();
+	}
+
+	private void awaitResponses(long count) throws InterruptedException {
+		long end = System.currentTimeMillis() + 5000;
+		while (responses() != count) {
+			if (System.currentTimeMillis() > end) {
+				throw new AssertionError("Expected " + count + " responses, published: "
+						+ published.stream().map(c -> c.getChannel() + " " + c.getHeaders()).toList());
+			}
+			Thread.sleep(5);
+		}
 	}
 
 	/** Starts an instance with the handler and a window of one, taken by the message of a stream. */

@@ -202,7 +202,9 @@ final class SessionClient implements MessagingSession {
 			}
 		}, true);
 		MessageContextBuilder b = instance.newBuilder().withContext(ctx).correlationId(id).replyTo(replyChannel)
-				.header(HEADER_SESSION, "open").header(HEADER_SESSION_LEASE, lease);
+				.header(HEADER_SESSION, "open").header(HEADER_SESSION_LEASE, lease)
+				// no grant yet; tells the responder that this end reads totals and keeps to its credit
+				.header(HEADER_SESSION_GRANTED, 0L);
 		for (String key : RECEIVE_EXTENSIONS) {
 			b.extensionEntry(key, null);
 		}
@@ -235,7 +237,7 @@ final class SessionClient implements MessagingSession {
 			if (channel == null || sendChannel != null) {
 				return;
 			}
-			sendCredit.granted(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_CREDIT)));
+			sendCredit.granted(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_GRANTED)));
 			if (!MessagingConfiguration.allowed(sessionChannelAllowed, channel.toString())) {
 				// nothing goes there, not even close: the responder chose the channel
 				LOG.warning(() -> "Session " + id + ": the responder named a channel that is not allowed (sessionChannelAllowed)");
@@ -260,7 +262,7 @@ final class SessionClient implements MessagingSession {
 		} else if ("close".equals(kind)) {
 			closedByResponder(message, null);
 		} else if ("credit".equals(kind) || "ping".equals(kind)) {
-			sendCredit.granted(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_CREDIT)));
+			sendCredit.granted(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_GRANTED)));
 		}
 	}
 
@@ -482,8 +484,15 @@ final class SessionClient implements MessagingSession {
 				.header(HEADER_REPLY_EXCHANGE, Boolean.TRUE);
 		if (granting.enabled() && receiving != null && !"close".equals(kind)) {
 			// every control message repeats the grant: one lost on the way is made up by the next
-			b.header(HEADER_SESSION_CREDIT, granting.total());
+			b.header(HEADER_SESSION_GRANTED, granting.total());
 			granting.announced();
+			if (!"ping".equals(kind)) {
+				// for a responder that knows no totals: what was granted since the last ready or credit
+				long more = granting.increment();
+				if (more > 0) {
+					b.header(HEADER_SESSION_CREDIT, more);
+				}
+			}
 		}
 		instance.publishControl(instance.newBuilder().buildMessage(), b.buildContext())
 				.onFailure(t -> LOG.log(Level.FINE, "Session " + id + ": could not send " + kind, t));

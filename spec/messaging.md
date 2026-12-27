@@ -909,11 +909,12 @@ carry the header `replysession` and are not delivered to the application:
    the message be lost, the requester ends with the lease.
 
 **Credit.** Each side grants the other credit, as reactive streams do, so that neither fills the
-buffer of the other and holds up its connection. A grant is the header `replysessioncredit=n` of
+buffer of the other and holds up its connection. A grant is the header `replysessiongranted=n` of
 a control message: the messages of the application the other side may have sent **in all**,
 counted from the start of the session — what the granting side's application took so far plus
 its window. A grant is a total, not an increment: the same or a lower total changes nothing, and
-a grant lost on the way is made up by the next one. Every `ready`, `credit` and `ping` of a side
+a grant lost on the way is made up by the next one. Only a total above `0` is a limit: a side that
+never gets one sends without credit. Every `ready`, `credit` and `ping` of a side
 that grants credit carries its current total; a side sends `credit` each time its application
 took half its window since the total it told last.
 
@@ -923,18 +924,28 @@ took half its window since the total it told last.
   that a video viewer skips frames rather than slow the camera down. The first total goes with
   `ready`. The responder publishes only within the credit and otherwise holds the handler's stream
   in the delivering thread (as a stream publish waits for its send window, §6.1). A requester
-  that never names a total gets the stream without credit.
+  that never names a total gets the stream without credit: its `ready`, `credit` and `ping` then
+  carry neither header.
 - *Responder to requester.* The window is the buffer of the handler's stream of messages
-  (`bufferSize`), none when it drops. The first total goes with `accept`. `send(PushStream)` holds
+  (`bufferSize`), none when it drops. The requester's `open` carries `replysessiongranted=0`: no
+  limit, but the mark of a requester that reads totals and keeps to them. Only for such a
+  requester the responder grants credit; its first total goes with `accept`. `send(PushStream)` holds
   the stream in the delivering thread while the handler is behind; `send(Message)` does not wait:
   without credit its promise fails at once (`MessagingException`). A responder that receives more
   than it granted ends the session with `replyerror`: it never waits for room on a thread of the
   protocol, as the requester's credit arrives on that thread and the handler may wait for that
   credit before it takes more. An `accept` without the header (an older responder) means no
   credit.
+- *Ends that know no totals.* Before `replysessiongranted` a requester granted with the header
+  `replysessioncredit=n` of `ready` and `credit`: n messages more, an increment, and a responder
+  granted nothing. Both still work with an end of this specification. A requester sends
+  `replysessioncredit` beside the total in `ready` and `credit` — what it granted since its last
+  `ready` or `credit` — and not in `ping`, which such a responder does not count. A responder
+  reads the total of a message and ignores the increment beside it; a message with the increment
+  alone adds to what was granted. For a requester whose `open` lacks `replysessiongranted` the
+  responder grants no credit and takes all it is sent, as before.
 
-A side that grants credit and a peer that still counts grants as increments (a snapshot before
-this) do not fit together. One requester, one responder: a stream to many receivers has no
+One requester, one responder: a stream to many receivers has no
 credit by design. The application's last message (step 6) is sent outside the credit. A message
 lost on the way stays counted as sent: the window is smaller by one from then on (QoS 1 does not
 lose them).

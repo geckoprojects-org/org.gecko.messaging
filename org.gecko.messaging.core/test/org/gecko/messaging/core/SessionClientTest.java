@@ -309,7 +309,7 @@ class SessionClientTest {
 		Thread.sleep(200);
 		assertThat(sentToResponder()).as("one granted").isEqualTo(1);
 
-		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "ping", HEADER_SESSION_CREDIT, 3));
+		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "ping", HEADER_SESSION_GRANTED, 3));
 
 		assertThat(sent.get(5, TimeUnit.SECONDS).getValue()).as("a ping repeats the grant").isEqualTo(3);
 		assertThat(sentToResponder()).isEqualTo(3);
@@ -332,7 +332,7 @@ class SessionClientTest {
 	void theCreditGrantedToTheResponderIsATotalRepeatedWithEveryControlMessage() throws Exception {
 		receive(0);
 		await(() -> control("ready") != null);
-		long window = number(control("ready").getHeaders().get(HEADER_SESSION_CREDIT));
+		long window = number(control("ready").getHeaders().get(HEADER_SESSION_GRANTED));
 		assertThat(window).as("the receive buffer").isPositive();
 
 		for (int i = 0; i < window / 2; i++) {
@@ -340,11 +340,62 @@ class SessionClientTest {
 		}
 
 		await(() -> control("credit") != null);
-		assertThat(number(control("credit").getHeaders().get(HEADER_SESSION_CREDIT))).as("taken and the window")
+		assertThat(number(control("credit").getHeaders().get(HEADER_SESSION_GRANTED))).as("taken and the window")
 				.isEqualTo(window + window / 2);
 		// the responder never got it: the ping of a silent session says it again
 		await(() -> control("ping") != null);
-		assertThat(number(control("ping").getHeaders().get(HEADER_SESSION_CREDIT))).isGreaterThanOrEqualTo(window + window / 2);
+		assertThat(number(control("ping").getHeaders().get(HEADER_SESSION_GRANTED))).isGreaterThanOrEqualTo(window + window / 2);
+	}
+
+	/**
+	 * A responder that knows no totals adds up {@code replysessioncredit}: it must stay the
+	 * increment it always was, or such a responder stops after the first window.
+	 */
+	@Test
+	void aResponderThatKnowsNoTotalsGetsIncrementsUnderTheOldName() throws Exception {
+		receive(0);
+		await(() -> control("ready") != null);
+		long window = number(control("ready").getHeaders().get(HEADER_SESSION_GRANTED));
+		assertThat(number(control("ready").getHeaders().get(HEADER_SESSION_CREDIT))).as("the first increment").isEqualTo(window);
+
+		for (int i = 0; i < window; i++) {
+			value("v" + i);
+		}
+		await(() -> received.size() == window);
+
+		long increments = published.stream().filter(c -> c.getHeaders().get(HEADER_SESSION_CREDIT) != null)
+				.mapToLong(c -> number(c.getHeaders().get(HEADER_SESSION_CREDIT))).sum();
+		assertThat(increments).as("the increments add up to the total").isEqualTo(2 * window);
+		await(() -> control("ping") != null);
+		assertThat(control("ping").getHeaders()).as("a ping is not counted by such a responder").doesNotContainKey(HEADER_SESSION_CREDIT);
+	}
+
+	@Test
+	void theOpenTellsTheResponderThatThisEndKnowsTotals() {
+		assertThat(number(published.get(0).getHeaders().get(HEADER_SESSION_GRANTED))).isZero();
+	}
+
+	/** The accept of the set-up names no credit, as that of a responder that knows none. */
+	@Test
+	void aResponderThatGrantsNothingIsSentToWithoutCredit() throws Exception {
+		for (int i = 0; i < 500; i++) {
+			assertThat(session.send(message("m" + i)).getFailure()).isNull();
+		}
+		// an increment is nothing a responder grants with
+		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "credit", HEADER_SESSION_CREDIT, 1));
+		assertThat(session.send(message("more")).getFailure()).isNull();
+	}
+
+	@Test
+	void aRequesterWhoseBufferDropsNamesNoCredit() throws Exception {
+		stop();
+		subscriptions.clear();
+		published.clear();
+		open("DISCARD_OLDEST");
+		assertThat(number(published.get(0).getHeaders().get(HEADER_SESSION_GRANTED))).as("the mark in open, no limit").isZero();
+		receive(0);
+		await(() -> control("ready") != null);
+		assertThat(control("ready").getHeaders()).doesNotContainKey(HEADER_SESSION_GRANTED).doesNotContainKey(HEADER_SESSION_CREDIT);
 	}
 
 	/** The promises of a session never settled when its instance stopped. */
@@ -382,7 +433,7 @@ class SessionClientTest {
 	}
 
 	private void credit(long total) {
-		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "credit", HEADER_SESSION_CREDIT, total));
+		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "credit", HEADER_SESSION_GRANTED, total));
 	}
 
 	private Message message(String text) {

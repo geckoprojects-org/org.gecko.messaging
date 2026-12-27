@@ -45,6 +45,20 @@ final class SessionCredit {
 			this.announced = this.window;
 		}
 
+		/** Guarded by this: what the increments told so far add up to. */
+		private long credited;
+
+		/**
+		 * For a sender that adds up increments instead of reading totals.
+		 *
+		 * @return what was granted since this was asked last, at first the window
+		 */
+		synchronized long increment() {
+			long n = taken + window - credited;
+			credited = taken + window;
+			return n;
+		}
+
 		/** @return whether the receiver grants credit at all */
 		boolean enabled() {
 			return window > 0;
@@ -113,6 +127,20 @@ final class SessionCredit {
 				granted = total;
 				notifyAll();
 			}
+		}
+
+		/**
+		 * The receiver granted more, as an increment: a receiver that tells no totals.
+		 *
+		 * @param increment the messages the sender may send in addition, {@code null} for none named
+		 */
+		synchronized void add(Long increment) {
+			if (increment == null || increment <= 0) {
+				return;
+			}
+			limited = true;
+			granted = granted > Long.MAX_VALUE - increment ? Long.MAX_VALUE : granted + increment;
+			notifyAll();
 		}
 
 		/** @return whether the receiver granted credit */

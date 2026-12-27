@@ -68,7 +68,7 @@ final class SessionResponder {
 	private final AtomicLong sent = new AtomicLong();
 
 	private SessionResponder(AbstractMessagingInstance instance, String id, String replyChannel, String channelPrefix, long lease,
-			Set<SessionResponder> open) {
+			Set<SessionResponder> open, boolean totals) {
 		this.instance = instance;
 		this.id = id;
 		this.replyChannel = replyChannel;
@@ -79,7 +79,8 @@ final class SessionResponder {
 		this.messages = new HeldSource(instance.getConfiguration().bufferSize());
 		// a buffer that drops when full needs no credit: nothing waits for room in it
 		SubscriptionBuffer buffer = instance.buffer(new SimpleMessageContextBuilder().channel(channel).buildSimple());
-		this.granting = new SessionCredit.Grant(buffer.dropsWhenFull() ? 0 : buffer.size());
+		// nor does a requester that knows no totals get any: it would not keep to them
+		this.granting = new SessionCredit.Grant(!totals || buffer.dropsWhenFull() ? 0 : buffer.size());
 	}
 
 	/**
@@ -106,7 +107,8 @@ final class SessionResponder {
 		long max = config.number("maxSessionLease", 300_000);
 		Long asked = Extensions.number(request.getContext().getHeaders().get(HEADER_SESSION_LEASE));
 		long lease = Math.min(max, Math.max(min, asked != null ? asked : config.number("sessionLease", 10_000)));
-		SessionResponder s = new SessionResponder(instance, id, reply, channelPrefix, lease, open);
+		SessionResponder s = new SessionResponder(instance, id, reply, channelPrefix, lease, open,
+				request.getContext().getHeaders().get(HEADER_SESSION_GRANTED) != null);
 		boolean full;
 		// in one step: requests are handled by several workers at once
 		synchronized (open) {
@@ -166,7 +168,7 @@ final class SessionResponder {
 		lastSent = System.nanoTime();
 		instance.publishControl(instance.newBuilder().buildMessage(), instance.newBuilder().channel(replyChannel).correlationId(id)
 				.header(HEADER_SESSION, "accept").header(HEADER_SESSION_CHANNEL, channel).header(HEADER_SESSION_LEASE, lease)
-				.header(HEADER_SESSION_CREDIT, granting.enabled() ? granting.total() : null)
+				.header(HEADER_SESSION_GRANTED, granting.enabled() ? granting.total() : null)
 				.header(HEADER_REPLY_EXCHANGE, Boolean.TRUE)
 				.buildContext()).onFailure(t -> end(t, false));
 	}
@@ -205,7 +207,13 @@ final class SessionResponder {
 
 	/** Takes the credit a control message names; a requester that never names any gets none. */
 	private void grant(Message message) {
-		credit.granted(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_CREDIT)));
+		Long total = Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_GRANTED));
+		if (total != null) {
+			credit.granted(total);
+		} else {
+			// a requester that knows no totals: its increments add up
+			credit.add(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_CREDIT)));
+		}
 	}
 
 	/**
@@ -305,7 +313,7 @@ final class SessionResponder {
 			b.header(HEADER_SESSION_COUNT, sent.get());
 		} else if (granting.enabled()) {
 			// every control message repeats the grant: one lost on the way is made up by the next
-			b.header(HEADER_SESSION_CREDIT, granting.total());
+			b.header(HEADER_SESSION_GRANTED, granting.total());
 			granting.announced();
 		}
 		instance.publishControl(instance.newBuilder().buildMessage(), b.buildContext())
