@@ -15,6 +15,7 @@ package org.gecko.messaging.core;
 
 import static org.gecko.messaging.api.MessagingConstants.*;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.List;
@@ -32,6 +33,8 @@ final class ByHandInstance extends AbstractMessagingInstance {
 
 	/** Most unconfirmed publishes, {@link Integer#MAX_VALUE} to confirm all at once. */
 	volatile int window = Integer.MAX_VALUE;
+	/** Whether the broker can be reached, see {@link #lose()}. */
+	volatile boolean up = true;
 	private final List<SubscriptionHandle> subscriptions;
 	private final List<SimpleMessageContext> published;
 	private final List<Deferred<Void>> unconfirmed;
@@ -54,7 +57,10 @@ final class ByHandInstance extends AbstractMessagingInstance {
 	}
 
 	@Override
-	protected boolean doConnect(long timeoutMillis) {
+	protected boolean doConnect(long timeoutMillis) throws IOException {
+		if (!up) {
+			throw new IOException("down");
+		}
 		return false;
 	}
 
@@ -70,7 +76,13 @@ final class ByHandInstance extends AbstractMessagingInstance {
 
 	@Override
 	protected boolean isLinkUp() {
-		return true;
+		return up;
+	}
+
+	/** Loses the connection; the instance reconnects once {@link #up} is set again. */
+	void lose() {
+		up = false;
+		connectionLost(new IOException("lost"));
 	}
 
 	@Override

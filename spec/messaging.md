@@ -159,11 +159,11 @@ listed per binding in §13. Numeric values may be given as numbers or strings.
 | `bufferSize` | int | `1024` (min 1) | Buffer of each subscription stream; in-flight limit of each reply-to handler. |
 | `bufferBytes` | long | `16777216` (16 MiB) | Payload bytes of each subscription buffer. |
 | `queuePolicy` | String | `BLOCK` (all bindings) | Policy of a full subscription buffer: `BLOCK`, `DISCARD_OLDEST`, `FAIL`. |
-| `publishWindow` | int | `100` | Upper bound of the send window of the stream publishes (§6.1); the protocol's limit applies below it. |
+| `publishWindow` | int | `100` | Upper bound of the send window of the stream publishes and control messages (§6.1); the protocol's limit applies below it, for single publishes too. |
 | `streamPublishFailures` | String | `stop` | A failed message of a stream publish ends it (`stop`) or is skipped and counted (`continue`, §6.1). |
 | `publishAwaitConnection` | long ms | `0` (off) | How long a single publish waits for the connection instead of failing at once (§6.2). |
-| `publishAwaitMessages` | int | `100` (min 1) | Messages that may wait for the connection at once (§6.2); also the responses that may wait for the send window (§9.3). |
-| `publishAwaitBytes` | long | `1048576` (1 MiB) | Payload bytes that may wait for the connection at once (§6.2); also of the responses that may wait for the send window (§9.3). |
+| `publishAwaitMessages` | int | `100` (min 1) | Messages that may wait for the connection at once (§6.2); also the responses (§9.3) and single publishes (§6.1) that may wait for the send window. |
+| `publishAwaitBytes` | long | `1048576` (1 MiB) | Payload bytes that may wait for the connection at once (§6.2); also of the responses (§9.3) and single publishes (§6.1) that may wait for the send window. |
 | `streamPublishAwaitConnection` | Boolean | `false` | A stream publish waits while the instance is not connected instead of failing its messages (§6.1). |
 | `context.channel` | String | — | Default channel for `subscribe(null)` and publishing without channel. |
 | `context.channelExtension` | String | — | Default channel extension (with `context.channel`). |
@@ -475,8 +475,16 @@ of its context or with the given context.
   | mqtt3 | `maxInflight` of the client |
   | amqp, websocket, memory | none: `publishWindow` |
 
-  The window counts the messages of stream publishes, not single `publish` calls: those keep
-  their cost, and a caller mixing many of them with streams can still meet the protocol's limit.
+  On a binding with a limit of its own (mqtt, mqtt3) single `publish` calls count against that
+  limit too, together with the streams: the client would refuse the message beyond it, whoever
+  published it. A single publish that finds no room does not block and does not fail: it waits, on
+  no thread, and goes out in its order when room is given back, before the next message of a
+  stream. At most `publishAwaitMessages` messages and `publishAwaitBytes` payload bytes wait;
+  beyond that the promise fails at once with a `MessagingException`. What waits fails when the
+  instance stops or gives up connecting. On the other bindings a single publish is not counted.
+  With `publishAwaitConnection` (§6.2) a stream also waits for the connection, at most that long,
+  on the thread delivering it, and behind the single publishes waiting for the connection; a
+  message for which the instance did not connect in time fails as any failed message.
 - **Result.** The promise resolves with the number of messages handed over once the stream has
   ended and every message is settled. With `streamPublishFailures=stop` (default) the first
   failure of a message fails the promise and closes the stream; with `continue` a failed message
@@ -496,7 +504,8 @@ of its context or with the given context.
 - **Threads.** Room in the window is made by promise callbacks, which run on a thread of their
   own, apart from the workers: a stream delivered by the workers cannot wait for itself.
 
-TCK: `StreamPublishTest`; load profile `aStreamPublishedAtFullSpeedStaysWithinTheWindow` (§15.6);
+TCK: `StreamPublishTest`; load profiles `aStreamPublishedAtFullSpeedStaysWithinTheWindow` and
+`requestsWithAStreamOfResponses` (§15.6); core `SendWindowTest`;
 `AwaitConnectionTest.aStreamPublishWaitsForTheConnectionWhenConfigured`.
 
 ### 6.2 Waiting for the Connection

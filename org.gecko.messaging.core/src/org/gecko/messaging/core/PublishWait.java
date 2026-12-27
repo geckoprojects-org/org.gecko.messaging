@@ -88,9 +88,17 @@ final class PublishWait {
 		return maxBytes;
 	}
 
-	/** @return whether messages wait: a new publish must queue behind them */
+	/** @return how long a publish waits for the connection, in ms */
+	long timeout() {
+		return timeout;
+	}
+
+	/**
+	 * @return whether messages wait or one of them is just being handed over: a new publish must
+	 *         queue behind them
+	 */
 	synchronized boolean hasWaiting() {
-		return !waiting.isEmpty();
+		return !waiting.isEmpty() || sending;
 	}
 
 	/** @return the number of waiting messages */
