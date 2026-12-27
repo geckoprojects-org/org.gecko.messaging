@@ -64,6 +64,8 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 	private long dropped;
 	/** The stream is closed: nothing takes from the queue any more. Guarded by this. */
 	private boolean released;
+	/** The end of the stream is in the queue: nothing goes in behind it. Guarded by this. */
+	private boolean ended;
 	/** The queue of the stream, once made. */
 	private volatile BlockingQueue<PushEvent<? extends Message>> queue;
 	/**
@@ -124,9 +126,12 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 		return value;
 	}
 
-	/** @return a new, empty queue of the buffer's size; it takes memory as it fills */
+	/**
+	 * @return a new, empty queue of the buffer's size and one place more, kept for the end of the
+	 *         stream: the end never waits for room; it takes memory as it fills
+	 */
 	BlockingQueue<PushEvent<? extends Message>> newQueue() {
-		BlockingQueue<PushEvent<? extends Message>> q = new LinkedBlockingQueue<>(size);
+		BlockingQueue<PushEvent<? extends Message>> q = new LinkedBlockingQueue<>(size + 1);
 		queue = q;
 		return q;
 	}
@@ -140,19 +145,20 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 	public void doOffer(BlockingQueue<PushEvent<? extends Message>> queue, PushEvent<? extends Message> event) throws Exception {
 		if (event.getType() != EventType.DATA) {
 			synchronized (this) {
-				// after release the queue is empty: the end still reaches the stream
-				while (!queue.offer(event)) {
-					if (released) {
-						return;
-					}
-					wait(100);
-				}
+				// The end has a place of its own in the queue and does not wait for room: who
+				// closes a subscription (stop, a timer, a thread of the protocol) is never held
+				// by an application that does not take its messages. What is buffered stays for
+				// the stream; a delivery waiting for room returns.
+				ended = true;
+				notifyAll();
+				// a second end finds the place taken and is of no use
+				queue.offer(event);
 			}
 			return;
 		}
 		long n = bytes(event.getData());
 		synchronized (this) {
-			if (released) {
+			if (released || ended) {
 				abandon(event.getData());
 				return;
 			}
@@ -170,7 +176,16 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 						throw new MessagingException("The buffer of the subscription is full (" + messages + " messages, " + bytes
 								+ " bytes)");
 					case DISCARD_OLDEST:
-						discardOldest(queue);
+						if (!discardOldest(queue)) {
+							// nothing to discard: the stream took the message that counts but
+							// has not said so yet, and needs this lock to say it
+							wait(10);
+							if (released || ended) {
+								abandon(event.getData());
+								return;
+							}
+							break;
+						}
 						if (groupHeader != null && queue.isEmpty() && !startsGroup(event)) {
 							// the whole group up to here is gone: this message and the rest of
 							// its group are of no use
@@ -183,7 +198,7 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 						long start = System.nanoTime();
 						wait(100);
 						blockedNanos += System.nanoTime() - start;
-						if (released) {
+						if (released || ended) {
 							abandon(event.getData());
 							return;
 						}
@@ -196,13 +211,14 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 
 	/** A message larger than the byte limit is taken into an empty buffer, alone. */
 	private boolean fits(long n) {
-		return messages == 0 || bytes + n <= maxBytes;
+		return messages == 0 || messages < size && bytes + n <= maxBytes;
 	}
 
-	private void discardOldest(BlockingQueue<PushEvent<? extends Message>> queue) {
+	/** @return {@code false} if the queue had nothing to discard */
+	private boolean discardOldest(BlockingQueue<PushEvent<? extends Message>> queue) {
 		PushEvent<? extends Message> oldest = queue.poll();
 		if (oldest == null) {
-			return;
+			return false;
 		}
 		discarded(oldest);
 		if (groupHeader != null) {
@@ -213,6 +229,7 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 				discarded(next);
 			}
 		}
+		return true;
 	}
 
 	private boolean startsGroup(PushEvent<? extends Message> event) {
