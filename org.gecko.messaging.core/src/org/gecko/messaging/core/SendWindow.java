@@ -17,7 +17,9 @@ import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.Iterator;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 
 import org.gecko.messaging.api.MessagingException;
@@ -41,7 +43,9 @@ import org.osgi.util.promise.PromiseFactory;
  * given back: one thread at a time hands the waiting messages over. While messages wait, nothing
  * takes room past them. Bounded messages (single publishes, responses to requests) fail at once
  * beyond {@code maxMessages} messages or {@code maxBytes} payload bytes waiting; control messages
- * are few and are not bounded. No thread and no timer of its own.
+ * are few and are not bounded. A message may name a condition under which it is still wanted (a
+ * request whose reply timeout has not run out): when its turn comes and it is not, it fails
+ * instead of going out. No thread and no timer of its own.
  */
 final class SendWindow {
 
@@ -63,13 +67,20 @@ final class SendWindow {
 		 * @param context the context, checked
 		 * @param payload the payload
 		 * @param held the room taken for the message
+		 * @param wanted whether the message is still wanted should it wait elsewhere, {@code null} for always
 		 * @return the promise of the hand-over
 		 */
-		Promise<Void> handOver(SimpleMessageContext context, ByteBuffer payload, Room held);
+		Promise<Void> handOver(SimpleMessageContext context, ByteBuffer payload, Room held, BooleanSupplier wanted);
 
 	}
 
-	private record Waiting(SimpleMessageContext context, ByteBuffer payload, Deferred<Void> result, Room room, boolean bounded) {
+	private record Waiting(SimpleMessageContext context, ByteBuffer payload, Deferred<Void> result, Room room, boolean bounded,
+			BooleanSupplier wanted) {
+
+		boolean unwanted() {
+			return wanted != null && !wanted.getAsBoolean();
+		}
+
 	}
 
 	private final String name;
@@ -159,17 +170,18 @@ final class SendWindow {
 	 * @param context the context, checked
 	 * @param payload the payload
 	 * @param room the kind of room
+	 * @param wanted whether the message is still wanted when its turn comes, {@code null} for always
 	 * @return {@code null} if room was taken: the caller hands the message over; otherwise the
 	 *         promise of the hand-over of the waiting message
 	 * @throws MessagingException if too much waits already
 	 */
-	Promise<Void> acquireOrWait(SimpleMessageContext context, ByteBuffer payload, Room room) {
+	Promise<Void> acquireOrWait(SimpleMessageContext context, ByteBuffer payload, Room room, BooleanSupplier wanted) {
 		Deferred<Void> result;
 		synchronized (this) {
 			if (tryAcquire(room)) {
 				return null;
 			}
-			result = enqueue(context, payload, room, true);
+			result = enqueue(context, payload, room, true, wanted);
 		}
 		handOverWaiting();
 		return result.getPromise();
@@ -188,7 +200,7 @@ final class SendWindow {
 	Promise<Void> inOrder(SimpleMessageContext context, ByteBuffer payload, Room room, boolean bounded) {
 		Deferred<Void> result;
 		synchronized (this) {
-			result = enqueue(context, payload, room, bounded);
+			result = enqueue(context, payload, room, bounded, null);
 		}
 		handOverWaiting();
 		return result.getPromise();
@@ -261,11 +273,23 @@ final class SendWindow {
 		}
 	}
 
-	private Deferred<Void> enqueue(SimpleMessageContext context, ByteBuffer payload, Room room, boolean bounded) {
+	private Deferred<Void> enqueue(SimpleMessageContext context, ByteBuffer payload, Room room, boolean bounded,
+			BooleanSupplier wanted) {
 		if (closed != null) {
 			throw new MessagingException("Messaging instance " + name + " " + closed);
 		}
 		if (bounded) {
+			if (boundedWaiting >= maxMessages || boundedWaiting > 0 && boundedBytes + payload.remaining() > maxBytes) {
+				// what nobody wants any more makes room first
+				for (Iterator<Waiting> i = waiting.iterator(); i.hasNext();) {
+					Waiting w = i.next();
+					if (w.unwanted()) {
+						i.remove();
+						forget(w);
+						w.result().fail(withdrawn());
+					}
+				}
+			}
 			if (boundedWaiting >= maxMessages || boundedWaiting > 0 && boundedBytes + payload.remaining() > maxBytes) {
 				throw new MessagingException("The send window of messaging instance " + name + " is full and " + boundedWaiting
 						+ " messages of " + boundedBytes + " bytes wait already");
@@ -274,7 +298,7 @@ final class SendWindow {
 			boundedBytes += payload.remaining();
 		}
 		Deferred<Void> result = promises.deferred();
-		waiting.add(new Waiting(context, payload, result, room, bounded));
+		waiting.add(new Waiting(context, payload, result, room, bounded, wanted));
 		return result;
 	}
 
@@ -290,6 +314,12 @@ final class SendWindow {
 			Waiting w;
 			synchronized (this) {
 				w = waiting.peek();
+				while (w != null && w.unwanted()) {
+					waiting.poll();
+					forget(w);
+					w.result().fail(withdrawn());
+					w = waiting.peek();
+				}
 				if (w == null || !hasRoom(w.room())) {
 					// under the lock of enqueue: a message added after this sees handingOver=false
 					handingOver = false;
@@ -297,21 +327,30 @@ final class SendWindow {
 					return;
 				}
 				waiting.poll();
-				if (w.bounded()) {
-					boundedWaiting--;
-					boundedBytes -= w.payload().remaining();
-				}
+				forget(w);
 				take(w.room());
 			}
 			Promise<Void> p;
 			try {
-				p = handOver.handOver(w.context(), w.payload(), w.room());
+				p = handOver.handOver(w.context(), w.payload(), w.room(), w.wanted());
 			} catch (RuntimeException e) {
 				release0(w.room());
 				p = promises.failed(e);
 			}
 			w.result().resolveWith(p);
 		}
+	}
+
+	/** Under lock: a waiting message left the queue. */
+	private void forget(Waiting w) {
+		if (w.bounded()) {
+			boundedWaiting--;
+			boundedBytes -= w.payload().remaining();
+		}
+	}
+
+	private MessagingException withdrawn() {
+		return new MessagingException("Messaging instance " + name + ": the message was withdrawn while it waited to be sent");
 	}
 
 	private synchronized void release0(Room room) {

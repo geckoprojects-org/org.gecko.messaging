@@ -597,6 +597,12 @@ unknown policy fails the subscribe with `MessagingException`):
 | `DISCARD_OLDEST` | latest wins: the oldest buffered message is discarded, counted in `droppedMessages` and rejected without re-queue. With `groupHeader` whole groups are discarded — the oldest message and every following one up to the next group start, and when that empties the buffer, also what arrives of that group later — so that nothing reaches the stream without its group start, e.g. a key frame of a video stream |
 | `FAIL` | the stream fails |
 
+**The end of the stream** has a place of its own in the buffer and never waits for room: who
+ends a subscription — `stop()`, a timer, a thread of the protocol — is not held by an application
+that does not take its messages. What is buffered stays for the stream, the end goes behind it.
+A delivery waiting for room (`BLOCK`) returns, and what arrives after the end is settled as
+abandoned (§8).
+
 A video stream next to commands on one instance: the video subscription with a small buffer,
 `DISCARD_OLDEST` and `groupHeader`, the command subscription with the instance defaults.
 
@@ -741,6 +747,9 @@ Rules:
   (`MessagingException` otherwise). A second request with a correlation id that is still waiting
   fails with `MessagingException`.
 - Timeout: `osgi.messaging.replyTo.timeout` if positive, else configuration `replyTimeout`.
+- A request that still waits to be sent when its exchange is over — it waits for the connection
+  (§6.2) or for room in the send window (§6.1) and the reply timeout ran out — does not go out
+  any more: the requester has reported the failure and may have asked again.
 - A request whose reply channel receives the request itself (equal to, or as a wildcard
   matching, its channel; without channel extension) fails with `MessagingException` before
   anything is sent (§9.8). A message on the reply channel that names a reply-to channel is a
@@ -899,18 +908,36 @@ carry the header `replysession` and are not delivered to the application:
    characters, as `replyerror`); `closed()` fails with it, and the requester sends `close`. Should
    the message be lost, the requester ends with the lease.
 
-**Credit.** The requester grants the responder credit, as reactive streams do: `ready` carries
-`replysessioncredit=n`, and each time its application took half of n messages from `receive()`
-it sends `credit` with as many. The responder publishes only within the credit and otherwise
-holds the handler's stream in the delivering thread (as a stream publish waits for its send
-window, §6.1), so a slow requester slows the responder down instead of filling its buffer and
-holding up its connection (`BLOCK`). The credit is the extension
-`osgi.messaging.replyTo.sessionCredit` of the `openSession` context, kept to the size of the
-receive buffer; by default that size when the buffer waits (`BLOCK`, `FAIL`), and `0` — no
-credit — when it drops (`DISCARD_OLDEST`), so that a video viewer skips frames rather than
-slow the camera down. A `ready` without the header (an older requester) means no credit; an
-older responder ignores `credit`. One requester, one responder: a stream to many receivers has
-no credit by design. The application's last message (step 6) is sent outside the credit.
+**Credit.** Each side grants the other credit, as reactive streams do, so that neither fills the
+buffer of the other and holds up its connection. A grant is the header `replysessioncredit=n` of
+a control message: the messages of the application the other side may have sent **in all**,
+counted from the start of the session — what the granting side's application took so far plus
+its window. A grant is a total, not an increment: the same or a lower total changes nothing, and
+a grant lost on the way is made up by the next one. Every `ready`, `credit` and `ping` of a side
+that grants credit carries its current total; a side sends `credit` each time its application
+took half its window since the total it told last.
+
+- *Requester to responder.* The window is the extension `osgi.messaging.replyTo.sessionCredit`
+  of the `openSession` context, kept to the size of the receive buffer; by default that size when
+  the buffer waits (`BLOCK`, `FAIL`), and `0` — no credit — when it drops (`DISCARD_OLDEST`), so
+  that a video viewer skips frames rather than slow the camera down. The first total goes with
+  `ready`. The responder publishes only within the credit and otherwise holds the handler's stream
+  in the delivering thread (as a stream publish waits for its send window, §6.1). A requester
+  that never names a total gets the stream without credit.
+- *Responder to requester.* The window is the buffer of the handler's stream of messages
+  (`bufferSize`), none when it drops. The first total goes with `accept`. `send(PushStream)` holds
+  the stream in the delivering thread while the handler is behind; `send(Message)` does not wait:
+  without credit its promise fails at once (`MessagingException`). A responder that receives more
+  than it granted ends the session with `replyerror`: it never waits for room on a thread of the
+  protocol, as the requester's credit arrives on that thread and the handler may wait for that
+  credit before it takes more. An `accept` without the header (an older responder) means no
+  credit.
+
+A side that grants credit and a peer that still counts grants as increments (a snapshot before
+this) do not fit together. One requester, one responder: a stream to many receivers has no
+credit by design. The application's last message (step 6) is sent outside the credit. A message
+lost on the way stays counted as sent: the window is smaller by one from then on (QoS 1 does not
+lose them).
 
 **Channels under an ACL.** A broker ACL that lets each node read only its own subtree (for
 example `<replyChannel>/<node>`, mosquitto with `use_identity_as_username`) holds sessions as it

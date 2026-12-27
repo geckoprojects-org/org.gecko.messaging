@@ -40,6 +40,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -920,7 +921,21 @@ public abstract class AbstractMessagingInstance {
 	 * @return the promise of the hand-over
 	 */
 	public Promise<Void> publish(Message message, MessageContext context) {
-		return publish(message, context, Room.NONE);
+		return publish(message, context, Room.NONE, null);
+	}
+
+	/**
+	 * Publishes a message that is of use for a time only, as a request is until its reply timeout:
+	 * should it wait, for the connection or for room in the send window, and not be wanted any
+	 * more when it could go out, it fails instead of going out.
+	 *
+	 * @param message the message
+	 * @param context the context
+	 * @param wanted whether the message is still wanted
+	 * @return the promise of the hand-over
+	 */
+	Promise<Void> publishWhile(Message message, MessageContext context, BooleanSupplier wanted) {
+		return publish(message, context, Room.NONE, wanted);
 	}
 
 	/**
@@ -932,10 +947,10 @@ public abstract class AbstractMessagingInstance {
 	 * @return the promise of the hand-over
 	 */
 	Promise<Void> publishAcquired(Message message, MessageContext context) {
-		return publish(message, context, Room.STREAM);
+		return publish(message, context, Room.STREAM, null);
 	}
 
-	private Promise<Void> publish(Message message, MessageContext context, Room held) {
+	private Promise<Void> publish(Message message, MessageContext context, Room held, BooleanSupplier wanted) {
 		Checked checked;
 		try {
 			checked = check(message, context);
@@ -943,7 +958,7 @@ public abstract class AbstractMessagingInstance {
 			sendWindow.release(held);
 			return promises.failed(e);
 		}
-		return handOver(checked.context(), checked.payload(), held);
+		return handOver(checked.context(), checked.payload(), held, wanted);
 	}
 
 	private Checked check(Message message, MessageContext context) {
@@ -975,16 +990,17 @@ public abstract class AbstractMessagingInstance {
 	 * @param context the context, checked
 	 * @param payload the payload
 	 * @param held the room the caller took for the message
+	 * @param wanted whether the message is still wanted should it wait, {@code null} for always
 	 * @return the promise of the hand-over
 	 */
-	private Promise<Void> handOver(SimpleMessageContext context, ByteBuffer payload, Room held) {
+	private Promise<Void> handOver(SimpleMessageContext context, ByteBuffer payload, Room held, BooleanSupplier wanted) {
 		Room room = held;
 		try {
 			// waiting is ready-based: a message must not overtake the restore of the subscriptions
 			if (state != ConnectionState.CONNECTED || publishWait.enabled() && (!ready || publishWait.hasWaiting())) {
 				// a message published later never overtakes one waiting for the connection
 				if (publishWait.enabled() && state != ConnectionState.CLOSED) {
-					Promise<Void> waiting = publishWait.offer(context, payload);
+					Promise<Void> waiting = publishWait.offer(context, payload, wanted);
 					// after the offer: what is handed over next queues behind this message
 					room = Room.NONE;
 					sendWindow.release(held);
@@ -995,7 +1011,7 @@ public abstract class AbstractMessagingInstance {
 				}
 			}
 			if (room == Room.NONE && sendWindow.limited()) {
-				Promise<Void> waiting = sendWindow.acquireOrWait(context, payload, Room.SINGLE);
+				Promise<Void> waiting = sendWindow.acquireOrWait(context, payload, Room.SINGLE, wanted);
 				if (waiting != null) {
 					return waiting;
 				}

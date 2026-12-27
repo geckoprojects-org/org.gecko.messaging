@@ -24,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
@@ -194,6 +195,58 @@ class SendWindowTest {
 
 		assertThat(stream.getFailure()).hasMessageContaining("did not connect within");
 		assertThat(published).isEmpty();
+	}
+
+	/** A request went out after its requester had given up on it, and was carried out all the same. */
+	@Test
+	void aMessageNobodyWantsAnyMoreDoesNotGoOutWhenItsTurnComes() throws Exception {
+		ByHandInstance byHand = start(Map.of(), 1);
+		AtomicBoolean wanted = new AtomicBoolean(true);
+		byHand.publish(message("out"), null);
+		Promise<Void> request = byHand.publishWhile(message("request"), null, wanted::get);
+		Promise<Void> behind = byHand.publish(message("behind"), null);
+
+		wanted.set(false);
+		confirmOne();
+
+		await(() -> published.size() == 2);
+		assertThat(request.getFailure()).hasMessageContaining("withdrawn");
+		assertThat(published).extracting(SimpleMessageContext::getChannel).containsExactly("out", "behind");
+		confirmOne();
+		assertThat(behind.getFailure()).isNull();
+	}
+
+	@Test
+	void aMessageNobodyWantsAnyMoreDoesNotGoOutAfterTheReconnect() throws Exception {
+		ByHandInstance byHand = start(Map.of("publishAwaitConnection", 5000L), Integer.MAX_VALUE);
+		AtomicBoolean wanted = new AtomicBoolean(true);
+		byHand.lose();
+		await(() -> byHand.getConnectionState() != ConnectionState.CONNECTED);
+		Promise<Void> request = byHand.publishWhile(message("request"), null, wanted::get);
+		Promise<Void> behind = byHand.publish(message("behind"), null);
+
+		wanted.set(false);
+		byHand.up = true;
+
+		await(() -> published.size() == 1);
+		assertThat(request.getFailure()).hasMessageContaining("withdrawn");
+		assertThat(behind.getFailure()).isNull();
+		assertThat(published).extracting(SimpleMessageContext::getChannel).containsExactly("behind");
+	}
+
+	@Test
+	void whatNobodyWantsMakesRoomForWhatWaitsNext() throws Exception {
+		ByHandInstance byHand = start(Map.of("publishAwaitMessages", 1), 1);
+		AtomicBoolean wanted = new AtomicBoolean(true);
+		byHand.publish(message("out"), null);
+		Promise<Void> request = byHand.publishWhile(message("request"), null, wanted::get);
+		assertThat(byHand.publish(message("refused"), null).getFailure()).hasMessageContaining("is full");
+
+		wanted.set(false);
+		Promise<Void> next = byHand.publish(message("next"), null);
+
+		assertThat(request.getFailure()).hasMessageContaining("withdrawn");
+		assertThat(next.isDone()).as("waits in the place of the withdrawn message").isFalse();
 	}
 
 	private ByHandInstance start(Map<String, Object> config, int window) throws Exception {
