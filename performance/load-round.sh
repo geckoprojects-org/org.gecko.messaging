@@ -51,7 +51,6 @@ fi
 
 skip_for() {
 	case "$1" in
-		mqtt:tck-load-edge) echo "aSessionThatEchoes" ;;
 		*) echo "" ;;
 	esac
 }
