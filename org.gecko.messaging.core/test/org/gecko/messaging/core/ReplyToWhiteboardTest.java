@@ -249,6 +249,47 @@ class ReplyToWhiteboardTest {
 		await(() -> subscriptions.stream().allMatch(SubscriptionHandle::isClosed));
 	}
 
+	/**
+	 * The requests in flight were limited by their number only: 1024 large ones could wait on the
+	 * heap for a slow handler. Beyond the bytes of a buffer the receiving thread handles, and the
+	 * flow control of the protocol holds the rest back.
+	 */
+	@Test
+	void largeRequestsForASlowHandlerHoldTheReceivingThreadInsteadOfTheHeap() throws Exception {
+		instance = new ByHandInstance(Map.of("workerThreads", "1", "bufferBytes", 1000L), subscriptions, published, unconfirmed);
+		instance.startStandalone();
+		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
+		CountDownLatch release = new CountDownLatch(1);
+		whiteboard = new ReplyToWhiteboard(instance, context((ReplyToSingleSubscriptionHandler) (request, builder) -> {
+			handled.incrementAndGet();
+			try {
+				release.await();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			return builder.buildMessage();
+		}));
+		whiteboard.open();
+		SubscriptionHandle requests = subscriptions.get(0);
+		AtomicInteger delivered = new AtomicInteger();
+		CompletableFuture<Void> receiving = CompletableFuture.runAsync(() -> {
+			for (int i = 0; i < 5; i++) {
+				SimpleMessageContextBuilder b = new SimpleMessageContextBuilder().channel("requests");
+				b.correlationId("r" + i).replyTo(DEFAULT_REPLY_CHANNEL_PREFIX + "x");
+				requests.deliver(b.buildSimple(), new byte[600], null);
+				delivered.incrementAndGet();
+			}
+		});
+
+		await(() -> handled.get() == 2);
+		Thread.sleep(200);
+		assertThat(delivered).as("one with a worker, the second on the receiving thread, which waits").hasValue(1);
+
+		release.countDown();
+		receiving.get(5, TimeUnit.SECONDS);
+		await(() -> handled.get() == 5);
+	}
+
 	/** Opens the session {@code s1} with a handler that takes nothing and answers with a stream; @return its channel */
 	private String openSession(Map<String, Object> open, int responses) throws Exception {
 		instance = new ByHandInstance(Map.of(), subscriptions, published, unconfirmed);

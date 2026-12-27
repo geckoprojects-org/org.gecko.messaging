@@ -63,6 +63,8 @@ final class ReplyToWhiteboard {
 	private final AbstractMessagingInstance instance;
 	/** Most requests of one handler waiting for a worker; beyond, the receiving thread handles them. */
 	private final int limit;
+	/** Most payload bytes of requests queued for or with one handler; beyond, the receiving thread handles. */
+	private final long byteLimit;
 	private final ServiceTracker<Object, Binding> tracker;
 	private final Map<ServiceReference<Object>, Binding> bindings = new ConcurrentHashMap<>();
 
@@ -85,6 +87,7 @@ final class ReplyToWhiteboard {
 		/** Set when the handler is unbound: requests still queued are dropped. */
 		volatile boolean unbound;
 		final AtomicInteger inFlight = new AtomicInteger();
+		final AtomicLong inFlightBytes = new AtomicLong();
 		volatile SubscriptionHandle handle;
 
 		Binding(ServiceReference<Object> reference, Object handler, String channel, String channelExtension, String replyChannel,
@@ -104,6 +107,7 @@ final class ReplyToWhiteboard {
 	ReplyToWhiteboard(AbstractMessagingInstance instance, BundleContext context) {
 		this.instance = instance;
 		this.limit = instance.getConfiguration().bufferSize();
+		this.byteLimit = instance.getConfiguration().bufferBytes();
 		Filter filter;
 		try {
 			filter = FrameworkUtil.createFilter("(&(|(" + Constants.OBJECTCLASS + "=" + ReplyToSingleSubscriptionHandler.class.getName()
@@ -187,13 +191,23 @@ final class ReplyToWhiteboard {
 			b.handle = instance.addSubscription(sub, new SubscriptionHandle.Sink() {
 				@Override
 				public long accept(Message message) {
-					if (b.inFlight.incrementAndGet() > limit) {
+					if (refused(b, message)) {
+						// before it is queued: what will not be handled takes no room
+						return 0;
+					}
+					long size = message.payload().remaining();
+					boolean full = b.inFlight.incrementAndGet() > limit;
+					// by bytes too: a few large requests weigh as much as many small ones. One is
+					// always taken, whatever its size.
+					full |= b.inFlightBytes.addAndGet(size) > byteLimit && b.inFlight.get() > 1;
+					if (full) {
 						// caller runs: the receiving thread slows down, so broker flow control and
 						// TCP hold back further requests instead of the heap
 						try {
 							handle(b, message);
 						} finally {
 							b.inFlight.decrementAndGet();
+							b.inFlightBytes.addAndGet(-size);
 						}
 						return 0;
 					}
@@ -202,6 +216,7 @@ final class ReplyToWhiteboard {
 							handle(b, message);
 						} finally {
 							b.inFlight.decrementAndGet();
+							b.inFlightBytes.addAndGet(-size);
 						}
 					});
 					return 0;
@@ -288,6 +303,30 @@ final class ReplyToWhiteboard {
 		}
 	}
 
+	/** @return whether the request is not for the handler: an exchange, or a reply-to channel not to answer on */
+	private boolean refused(Binding b, Message request) {
+		if (isExchange(request.getContext())) {
+			// a response or a session message that reached the request channel: never a request
+			b.refused.incrementAndGet();
+			LOG.fine(() -> "Ignoring a message of an exchange on the request channel of " + b.reference);
+			return true;
+		}
+		String requested = request.getContext().getReplyToChannel();
+		if (requested != null && !instance.getConfiguration().replyToAllowed(requested)) {
+			// not handled at all: the handler's side effects belong to an answered request
+			b.refused.incrementAndGet();
+			LOG.fine(() -> "Refusing a request on " + b.reference + ": its reply-to channel is not allowed");
+			return true;
+		}
+		if (requested != null && b.channelExtension == null && instance.channelMatches(b.channel, requested)) {
+			// the response would come back as a request
+			b.refused.incrementAndGet();
+			LOG.fine(() -> "Refusing a request on " + b.reference + ": its reply-to channel is the request channel");
+			return true;
+		}
+		return false;
+	}
+
 	private void handle(Binding b, Message request) {
 		if (b.unbound) {
 			// queued before the handler went: its service is given back, it is not called any more
@@ -295,25 +334,7 @@ final class ReplyToWhiteboard {
 			LOG.fine(() -> "Dropping a request for " + b.reference + ": the handler is gone");
 			return;
 		}
-		if (isExchange(request.getContext())) {
-			// a response or a session message that reached the request channel: never a request
-			b.refused.incrementAndGet();
-			LOG.fine(() -> "Ignoring a message of an exchange on the request channel of " + b.reference);
-			return;
-		}
 		String requested = request.getContext().getReplyToChannel();
-		if (requested != null && !instance.getConfiguration().replyToAllowed(requested)) {
-			// not handled at all: the handler's side effects belong to an answered request
-			b.refused.incrementAndGet();
-			LOG.fine(() -> "Refusing a request on " + b.reference + ": its reply-to channel is not allowed");
-			return;
-		}
-		if (requested != null && b.channelExtension == null && instance.channelMatches(b.channel, requested)) {
-			// the response would come back as a request
-			b.refused.incrementAndGet();
-			LOG.fine(() -> "Refusing a request on " + b.reference + ": its reply-to channel is the request channel");
-			return;
-		}
 		String reply = requested != null ? requested : b.replyChannel;
 		b.handled.incrementAndGet();
 		try {
