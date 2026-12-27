@@ -35,6 +35,8 @@ final class ByHandInstance extends AbstractMessagingInstance {
 
 	/** Most unconfirmed publishes, {@link Integer#MAX_VALUE} to confirm all at once. */
 	volatile int window = Integer.MAX_VALUE;
+	/** Run by each publish on the protocol, before it is recorded. */
+	volatile Runnable onPublish;
 	/** Whether the broker can be reached, see {@link #lose()}. */
 	volatile boolean up = true;
 	/** How often each subscription was made on one connection, by handle and connection. */
@@ -96,6 +98,10 @@ final class ByHandInstance extends AbstractMessagingInstance {
 
 	@Override
 	protected Promise<Void> doPublish(SimpleMessageContext context, ByteBuffer payload) {
+		Runnable hook = onPublish;
+		if (hook != null) {
+			hook.run();
+		}
 		if (window == Integer.MAX_VALUE) {
 			published.add(context);
 			return promises.resolved(null);

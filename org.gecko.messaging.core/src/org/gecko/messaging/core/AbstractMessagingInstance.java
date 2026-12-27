@@ -564,9 +564,12 @@ public abstract class AbstractMessagingInstance {
 	 * @param listener the listener; told the current state at once
 	 */
 	public void addConnectionListener(ConnectionListener listener) {
-		listeners.add(listener);
-		ConnectionEvent current = new ConnectionEvent(config.name(), null, state, false, false, System.currentTimeMillis(), null);
-		events.execute(() -> notifyListener(listener, current));
+		synchronized (stateLock) {
+			// with the state: the listener hears every change after the state it is told here
+			listeners.add(listener);
+			ConnectionEvent current = new ConnectionEvent(config.name(), null, state, false, false, System.currentTimeMillis(), null);
+			events.execute(() -> notifyListener(listener, current));
+		}
 	}
 
 	/**
@@ -747,12 +750,12 @@ public abstract class AbstractMessagingInstance {
 			}
 			ready = true;
 			unannounced = null;
+			// CONNECTING on the first connect, DISCONNECTED on a reconnect
+			fire(previous, ConnectionState.CONNECTED, reconnect, sessionPresent, null);
 		}
 		signalConnected();
 		// what waited for the connection goes out before anything published later
 		publishWait.send();
-		// CONNECTING on the first connect, DISCONNECTED on a reconnect
-		fire(previous, ConnectionState.CONNECTED, reconnect, sessionPresent, null);
 	}
 
 	private void safeDisconnect() {
@@ -820,12 +823,12 @@ public abstract class AbstractMessagingInstance {
 			unannounced = null;
 			state = back != null ? back : ConnectionState.DISCONNECTED;
 			ready = false;
+			if (back == null) {
+				fire(ConnectionState.CONNECTED, ConnectionState.DISCONNECTED, false, false, cause);
+			}
 		}
 		for (SubscriptionHandle h : subscriptions) {
 			h.setConnected(false);
-		}
-		if (back == null) {
-			fire(ConnectionState.CONNECTED, ConnectionState.DISCONNECTED, false, false, cause);
 		}
 		synchronized (stateLock) {
 			// the backoff starts over only after a connection that held; one that drops at once
@@ -876,10 +879,15 @@ public abstract class AbstractMessagingInstance {
 			}
 			state = newState;
 			ready = false;
+			fire(old, newState, reconnect, sessionPresent, cause);
 		}
-		fire(old, newState, reconnect, sessionPresent, cause);
 	}
 
+	/**
+	 * Hands an event to the listeners. Called under stateLock, with the change of the state: the
+	 * events are queued in the order of the changes, and the last one told is the state. The
+	 * listeners run later, on the thread of the callbacks.
+	 */
 	private void fire(ConnectionState previous, ConnectionState now, boolean reconnect, boolean sessionPresent, Throwable cause) {
 		ConnectionEvent e = new ConnectionEvent(config.name(), previous, now, reconnect, sessionPresent, System.currentTimeMillis(), cause);
 		LOG.fine(() -> "Messaging instance " + config.name() + ": " + previous + " -> " + now + (reconnect ? " (reconnect)" : ""));

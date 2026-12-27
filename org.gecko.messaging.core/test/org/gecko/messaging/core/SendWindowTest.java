@@ -216,6 +216,35 @@ class SendWindowTest {
 		assertThat(behind.getFailure()).isNull();
 	}
 
+	/**
+	 * The event of a connection was told after the publishes that waited for it went out: lost
+	 * meanwhile, the listeners heard DISCONNECTED and then CONNECTED, and took the instance for
+	 * connected until the next reconnect.
+	 */
+	@Test
+	void theLastConnectionEventToldIsTheStateOfTheInstance() throws Exception {
+		ByHandInstance byHand = start(Map.of("publishAwaitConnection", 5000L, "reconnectStableAfter", 0L), Integer.MAX_VALUE);
+		List<ConnectionState> heard = new CopyOnWriteArrayList<>();
+		byHand.addConnectionListener(e -> heard.add(e.state()));
+		byHand.lose();
+		await(() -> byHand.getConnectionState() != ConnectionState.CONNECTED);
+		byHand.publish(message("waiting"), null);
+		AtomicBoolean lost = new AtomicBoolean();
+		byHand.onPublish = () -> {
+			// the connection breaks while what waited for it goes out
+			if (lost.compareAndSet(false, true)) {
+				byHand.lose();
+			}
+		};
+
+		byHand.up = true;
+		await(lost::get);
+		Thread.sleep(300);
+
+		assertThat(byHand.getConnectionState()).isNotEqualTo(ConnectionState.CONNECTED);
+		assertThat(heard.get(heard.size() - 1)).as("heard: %s", heard).isNotEqualTo(ConnectionState.CONNECTED);
+	}
+
 	@Test
 	void aMessageNobodyWantsAnyMoreDoesNotGoOutAfterTheReconnect() throws Exception {
 		ByHandInstance byHand = start(Map.of("publishAwaitConnection", 5000L), Integer.MAX_VALUE);
