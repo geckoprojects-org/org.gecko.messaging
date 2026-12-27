@@ -1110,7 +1110,13 @@ headers (as extensions), correlation (`correlationid`), reply-to (`replyto`) and
 `contentType`, `headers`, `replyTo`, `replyToMany`, `replyToSubscription`,
 `generateCorrelationId`, `generateReplyChannel`. Data is embedded as JSON for `application/json`
 or `*+json` content types if valid JSON, as string for `text/*`, otherwise as `data_base64`.
-Header names become attribute names: lower-case letters and digits only. Native protocol
+Header names become attribute names: lower-case letters and digits only. A publish fails
+with `MessagingException` when a header cannot travel as an attribute: its attribute name is one
+of the event itself (`id`, `source`, `type`, `time`, `subject`, `specversion`, `dataschema`,
+`datacontenttype`, `data`; in the structured mode also `correlationid`, `replyto`,
+`contentencoding`, which the message context fills), two headers give the same attribute name
+(`trace-id` and `traceid`), or its value is a number that is not finite. Sent, such a message
+would be dropped by every receiver or read with the header as the event's own attribute. Native protocol
 correlation id and reply-to take precedence over envelope values.
 
 ### 11.1 Received Messages That Are No CloudEvent

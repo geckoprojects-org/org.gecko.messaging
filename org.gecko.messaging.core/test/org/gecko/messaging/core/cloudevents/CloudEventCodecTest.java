@@ -17,6 +17,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
+import java.util.LinkedHashMap;
 import java.nio.ByteBuffer;
 import java.time.OffsetDateTime;
 import java.util.Map;
@@ -112,6 +114,59 @@ class CloudEventCodecTest {
 		byte[] envelope = "{\"specversion\":\"9\\r\\nINJECTED\",\"id\":\"1\",\"source\":\"/s\",\"type\":\"t\"}".getBytes(UTF_8);
 		assertThatThrownBy(() -> CloudEventCodec.fromStructured(envelope)).isInstanceOf(MessagingException.class)
 				.hasMessageNotContaining("\n").hasMessageContaining("??INJECTED");
+	}
+
+
+	private static SimpleCloudEvent with(Map<String, Object> extensions) {
+		return new SimpleCloudEvent("1", "/src", "type.a", null, null, null, extensions);
+	}
+
+	private static MessageContext plain() {
+		return new SimpleMessageContextBuilder().channel("c").correlationId("c-1").buildContext();
+	}
+
+	/**
+	 * Sent, such a message was dropped by every receiver (a member twice, a time that is none) or
+	 * read with the header's value as the event's own type, while the publisher was told nothing.
+	 */
+	@Test
+	void aHeaderThatTakesTheNameOfAnAttributeIsRefusedWhenPublishing() {
+		for (String name : List.of("type", "Time", "id", "source", "data", "spec-version")) {
+			assertThatThrownBy(() -> CloudEventCodec.toStructured(with(Map.of(name, "x")), plain(), ByteBuffer.allocate(0)))
+					.as("structured, header " + name).isInstanceOf(MessagingException.class).hasMessageContaining("CloudEvents attribute");
+			assertThatThrownBy(() -> CloudEventCodec.toBinaryHeaders(with(Map.of(name, "x")), "ce-")).as("binary, header " + name)
+					.isInstanceOf(MessagingException.class).hasMessageContaining("CloudEvents attribute");
+		}
+	}
+
+	@Test
+	void aHeaderNamedAsWhatTheContextFillsIsRefusedInTheStructuredMode() {
+		for (String name : List.of("correlationid", "Correlation-Id", "replyto", "content-encoding")) {
+			assertThatThrownBy(() -> CloudEventCodec.toStructured(with(Map.of(name, "x")), plain(), ByteBuffer.allocate(0)))
+					.as("header " + name).isInstanceOf(MessagingException.class);
+		}
+		// in the binary mode the context travels in the protocol, the name is free
+		assertThat(CloudEventCodec.toBinaryHeaders(with(Map.of("correlationid", "x")), "ce-")).containsEntry("ce-correlationid", "x");
+	}
+
+	@Test
+	void twoHeadersThatGiveOneAttributeNameAreRefused() {
+		Map<String, Object> headers = new LinkedHashMap<>();
+		headers.put("trace-id", "a");
+		headers.put("traceid", "b");
+		assertThatThrownBy(() -> CloudEventCodec.toStructured(with(headers), plain(), ByteBuffer.allocate(0)))
+				.isInstanceOf(MessagingException.class).hasMessageContaining("same CloudEvents");
+		assertThatThrownBy(() -> CloudEventCodec.toBinaryHeaders(with(headers), "ce-")).isInstanceOf(MessagingException.class);
+	}
+
+	@Test
+	void aNumberJsonCannotCarryIsRefused() {
+		for (Object value : List.of(Double.NaN, Double.POSITIVE_INFINITY, Float.NaN)) {
+			assertThatThrownBy(() -> CloudEventCodec.toStructured(with(Map.of("n", value)), plain(), ByteBuffer.allocate(0)))
+					.as("value " + value).isInstanceOf(MessagingException.class).hasMessageContaining("finite");
+		}
+		byte[] envelope = CloudEventCodec.toStructured(with(Map.of("n", 1.5d)), plain(), ByteBuffer.allocate(0));
+		assertThat(new String(envelope, UTF_8)).contains("\"n\":1.5");
 	}
 
 }
