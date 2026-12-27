@@ -82,6 +82,8 @@ final class ReplyToWhiteboard {
 		final AtomicLong handled = new AtomicLong();
 		final AtomicLong refused = new AtomicLong();
 		/** Requests accepted and not handled yet. */
+		/** Set when the handler is unbound: requests still queued are dropped. */
+		volatile boolean unbound;
 		final AtomicInteger inFlight = new AtomicInteger();
 		volatile SubscriptionHandle handle;
 
@@ -274,6 +276,9 @@ final class ReplyToWhiteboard {
 
 	private void unbind(Binding b) {
 		bindings.remove(b.reference, b);
+		// first: a request still queued on a worker finds the handler gone, and a session it opens
+		// after the copy below is ended by the one that opened it
+		b.unbound = true;
 		for (SessionResponder s : List.copyOf(b.sessions)) {
 			s.end(null, true);
 		}
@@ -284,6 +289,12 @@ final class ReplyToWhiteboard {
 	}
 
 	private void handle(Binding b, Message request) {
+		if (b.unbound) {
+			// queued before the handler went: its service is given back, it is not called any more
+			b.refused.incrementAndGet();
+			LOG.fine(() -> "Dropping a request for " + b.reference + ": the handler is gone");
+			return;
+		}
 		if (isExchange(request.getContext())) {
 			// a response or a session message that reached the request channel: never a request
 			b.refused.incrementAndGet();
@@ -310,6 +321,12 @@ final class ReplyToWhiteboard {
 				SessionResponder.open(instance, (ReplyToSessionHandler) b.handler, request, b.sessionChannelPrefix, b.sessions,
 						() -> responseBuilder(request, reply), () -> instance.publishControl(
 								responseBuilder(request, reply).header(HEADER_REPLY_ERROR, RESPONDER_FAILED).buildMessage(), null));
+				if (b.unbound) {
+					// the handler went while the session opened: nobody else ends it
+					for (SessionResponder s : List.copyOf(b.sessions)) {
+						s.end(null, true);
+					}
+				}
 				return;
 			}
 			if (b.many) {

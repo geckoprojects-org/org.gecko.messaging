@@ -211,6 +211,44 @@ class ReplyToWhiteboardTest {
 		assertThat(control("close").getHeaders()).as("ended by the end of the stream").doesNotContainKey(HEADER_REPLY_ERROR);
 	}
 
+	/**
+	 * Requests queued on the workers still reached a handler whose service was given back, and a
+	 * session opened by one of them was ended by nobody: it lived as long as its requester pinged.
+	 */
+	@Test
+	void aHandlerThatWentIsNotCalledForRequestsStillQueuedAndKeepsNoSession() throws Exception {
+		instance = new ByHandInstance(Map.of("workerThreads", "1"), subscriptions, published, unconfirmed);
+		instance.startStandalone();
+		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
+		CountDownLatch inHandler = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		whiteboard = new ReplyToWhiteboard(instance, context((ReplyToSessionHandler) (request, messages, builders) -> {
+			handled.incrementAndGet();
+			inHandler.countDown();
+			try {
+				release.await();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			return messages;
+		}));
+		whiteboard.open();
+		SubscriptionHandle requests = subscriptions.get(0);
+		for (int i = 0; i < 4; i++) {
+			SimpleMessageContextBuilder b = new SimpleMessageContextBuilder().channel("requests");
+			b.correlationId("s" + i).replyTo(DEFAULT_REPLY_CHANNEL_PREFIX + "x").header(HEADER_SESSION, "open");
+			requests.deliver(b.buildSimple(), new byte[0], null);
+		}
+		assertThat(inHandler.await(5, TimeUnit.SECONDS)).as("the first request is with the handler, three wait").isTrue();
+
+		whiteboard.close();
+		release.countDown();
+
+		Thread.sleep(300);
+		assertThat(handled).as("calls of the handler").hasValue(1);
+		await(() -> subscriptions.stream().allMatch(SubscriptionHandle::isClosed));
+	}
+
 	/** Opens the session {@code s1} with a handler that takes nothing and answers with a stream; @return its channel */
 	private String openSession(Map<String, Object> open, int responses) throws Exception {
 		instance = new ByHandInstance(Map.of(), subscriptions, published, unconfirmed);
