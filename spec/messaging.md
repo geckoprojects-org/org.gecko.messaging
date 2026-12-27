@@ -1689,6 +1689,7 @@ slower than the sender loses messages there.
 | `AcknowledgeTest` | `filterDecidesBeforeTheStream`, `functionDecidesBeforeTheStream`, `manualAcknowledgeInTheStream`, `rejectedMessageIsRequeued`, `aMessageIsRequeuedAtMostOnce`, `aRejectOnATopicIsNotRequeued` |
 | `ReplyToTest` | `singleResponseWithOwnCorrelationAndChannel`, `generatedCorrelationAndReplyChannel`, `concurrentRequestsGetTheirOwnResponses`, `noResponseTimesOut`, `manyResponsesEndWithTheCompleteHeader`, `manyResponsesTimeOutWithoutEnd` |
 | `ReplyToWhiteboardTest` | `requestNamingAForeignReplyChannelIsNotAnswered`, `singleHandlerAnswers`, `manyHandlerStreamsAndCompletes`, `defaultReplyChannelForRequestsWithout`, `handlerWithoutTargetIsNotBound`, `unregisteringUnbinds`, `aFailingHandlerFailsTheRequestAtOnce`, `aFailingResponseStreamEndsWithAnError` |
+| `AccountingTest` | `everyMessageOfSeveralSendersArrivesInTheOrderOfItsSender`, `whatASlowSubscriberDoesNotGetIsCountedAsDropped` (with a `Ledger`: sent, received, failed and counted as dropped add up, and match `SubscriptionDTO`) |
 | `RuntimeTest` | `subscriptionsAreListed`, `listenerIsToldTheCurrentState`, `listenerWithForeignTargetHearsNothing` |
 | `ReconnectTest` | `subscriptionsSurviveAConnectionLoss` (also asserts `DISCONNECTED` as previous state of the reconnect event), `publishFailsWhileDisconnectedAndWorksAfterwards` |
 | `AwaitConnectionTest` | `aPublishWaitsForTheConnectionWhenConfigured`, `aStreamPublishWaitsForTheConnectionWhenConfigured` (runs with `BrokerControl` and Configuration Admin) |
