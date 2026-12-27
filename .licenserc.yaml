@@ -28,6 +28,7 @@ header:
     - '**/*.xml'
     - '**/*.csv'
     - '**/*.json'
+    - 'performance/results/**'
     - '**/*.ecore'
     - '**/*.xcore'
     - '**/*.genmodel'
