@@ -1670,9 +1670,16 @@ that the window is lowered to `bufferSize` and that a stalled `BLOCK` subscriber
 | `aStreamPublishedAtFullSpeedStaysWithinTheWindow` | 3000 messages as one stream at full speed | all, in order; no failed publish; no reconnect |
 | `aVideoStreamWithCommands` (sessions) | 32 KiB frames at 50/s, QoS 0, viewer 25/s with a 4-frame `DISCARD_OLDEST` buffer by key frame; 100 commands at QoS 1 | every command, in order, p99 latency below 2 s; gaps end at key frames; no reconnect |
 | `aSlowSubscriberAtQos0KeepsTheLatest` | 400/s for 5 s at QoS 0, subscriber 100/s, buffer 16 `DISCARD_OLDEST` | every message received or counted as dropped; the newest arrives; no reconnect; the publisher keeps its rate |
+| `requestsWithOneResponse` (reply-to whiteboard) | 8 requesters, 1000 requests each, one after the other | every request answered by its own response; no reconnect |
+| `requestsWithAStreamOfResponses` (reply-to-many) | 4 requesters, 50 requests each, 100 responses per request at full speed | every stream complete and in order; no reconnect |
+| `aSessionThatEchoes` (sessions) | 5000 messages as one stream into a session whose responder answers each | every echo, in order; no reconnect |
 
 Throughput and latency (p50, p99, max) are reported as JUnit report entries, not asserted.
-`LOAD_SCALE` in the environment scales counts and durations (CI: 1). Without broker flow
+`LOAD_SCALE` in the environment scales counts and durations (CI: 1), `LOAD_PAYLOAD` sets the
+bytes per message (1024), and with `LOAD_RESULTS=<file>` every profile appends its numbers to
+that file, a JSON object per line. The first profile of a run waits for a warm-up of two seconds.
+`performance/load-round.sh` runs every setup in turn for three rounds and prints median and range
+(`performance/summary.py`, which also compares two rounds); it is run by hand, on a quiet machine. Without broker flow
 control (no `qos` feature, WebSocket) the throttling profiles are skipped: a subscriber that stays
 slower than the sender loses messages there.
 
