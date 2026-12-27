@@ -199,6 +199,18 @@ class ReplyToWhiteboardTest {
 		awaitResponses(10);
 	}
 
+	/** A number that is none in a header of the requester failed the handling with a stack trace quoting it. */
+	@Test
+	void aHeaderOfTheRequesterThatIsNoNumberIsTakenAsNotNamed() throws Exception {
+		String channel = openSession(Map.of(HEADER_SESSION, "open", HEADER_SESSION_LEASE, "soon\nWARNING forged", HEADER_SESSION_GRANTED, "x"), 3);
+		assertThat(Extensions.number(accept().getHeaders().get(HEADER_SESSION_LEASE))).as("the lease of the configuration").isPositive();
+
+		session(channel, Map.of(HEADER_SESSION, "ready", HEADER_SESSION_GRANTED, "many", HEADER_SESSION_CREDIT, "1".repeat(64)));
+
+		awaitResponses(3);
+		assertThat(control("close").getHeaders()).as("ended by the end of the stream").doesNotContainKey(HEADER_REPLY_ERROR);
+	}
+
 	/** Opens the session {@code s1} with a handler that takes nothing and answers with a stream; @return its channel */
 	private String openSession(Map<String, Object> open, int responses) throws Exception {
 		instance = new ByHandInstance(Map.of(), subscriptions, published, unconfirmed);

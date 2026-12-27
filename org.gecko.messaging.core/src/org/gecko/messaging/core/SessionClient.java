@@ -233,11 +233,11 @@ final class SessionClient implements MessagingSession {
 		Object kind = message.getContext().getHeaders().get(HEADER_SESSION);
 		if ("accept".equals(kind)) {
 			Object channel = message.getContext().getHeaders().get(HEADER_SESSION_CHANNEL);
-			Long granted = Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_LEASE));
+			Long granted = Extensions.received(message.getContext().getHeaders().get(HEADER_SESSION_LEASE));
 			if (channel == null || sendChannel != null) {
 				return;
 			}
-			sendCredit.granted(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_GRANTED)));
+			sendCredit.granted(Extensions.received(message.getContext().getHeaders().get(HEADER_SESSION_GRANTED)));
 			if (!MessagingConfiguration.allowed(sessionChannelAllowed, channel.toString())) {
 				// nothing goes there, not even close: the responder chose the channel
 				LOG.warning(() -> "Session " + id + ": the responder named a channel that is not allowed (sessionChannelAllowed)");
@@ -262,7 +262,7 @@ final class SessionClient implements MessagingSession {
 		} else if ("close".equals(kind)) {
 			closedByResponder(message, null);
 		} else if ("credit".equals(kind) || "ping".equals(kind)) {
-			sendCredit.granted(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_GRANTED)));
+			sendCredit.granted(Extensions.received(message.getContext().getHeaders().get(HEADER_SESSION_GRANTED)));
 		}
 	}
 
@@ -300,7 +300,7 @@ final class SessionClient implements MessagingSession {
 
 	/** @return the messages the responder says it sent, {@code -1} if it does not say */
 	private static long count(Message close) {
-		Long n = Extensions.number(close.getContext().getHeaders().get(HEADER_SESSION_COUNT));
+		Long n = Extensions.received(close.getContext().getHeaders().get(HEADER_SESSION_COUNT));
 		return n != null && n >= 0 ? n : -1;
 	}
 

@@ -77,4 +77,29 @@ public final class Extensions {
 		return value instanceof Number n ? n.longValue() : Long.valueOf(value.toString().trim());
 	}
 
+	/**
+	 * Reads a number another party sent, in a header. What is no number is taken as not named:
+	 * remote input must not fail the thread that reads it, nor reach a log.
+	 *
+	 * @param value the received value
+	 * @return the long, or {@code null} if there is none or it is no number
+	 */
+	public static Long received(Object value) {
+		if (value instanceof Number n) {
+			return n.longValue();
+		}
+		if (value == null) {
+			return null;
+		}
+		String text = value.toString();
+		if (text.length() > 20) {
+			return null;
+		}
+		try {
+			return Long.valueOf(text.trim());
+		} catch (NumberFormatException e) {
+			return null;
+		}
+	}
+
 }

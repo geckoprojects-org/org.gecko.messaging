@@ -105,7 +105,7 @@ final class SessionResponder {
 		MessagingConfiguration config = instance.getConfiguration();
 		long min = config.number("minSessionLease", 1_000);
 		long max = config.number("maxSessionLease", 300_000);
-		Long asked = Extensions.number(request.getContext().getHeaders().get(HEADER_SESSION_LEASE));
+		Long asked = Extensions.received(request.getContext().getHeaders().get(HEADER_SESSION_LEASE));
 		long lease = Math.min(max, Math.max(min, asked != null ? asked : config.number("sessionLease", 10_000)));
 		SessionResponder s = new SessionResponder(instance, id, reply, channelPrefix, lease, open,
 				request.getContext().getHeaders().get(HEADER_SESSION_GRANTED) != null);
@@ -207,12 +207,12 @@ final class SessionResponder {
 
 	/** Takes the credit a control message names; a requester that never names any gets none. */
 	private void grant(Message message) {
-		Long total = Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_GRANTED));
+		Long total = Extensions.received(message.getContext().getHeaders().get(HEADER_SESSION_GRANTED));
 		if (total != null) {
 			credit.granted(total);
 		} else {
 			// a requester that knows no totals: its increments add up
-			credit.add(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_CREDIT)));
+			credit.add(Extensions.received(message.getContext().getHeaders().get(HEADER_SESSION_CREDIT)));
 		}
 	}
 
