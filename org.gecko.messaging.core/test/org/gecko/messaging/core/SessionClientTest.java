@@ -363,11 +363,34 @@ class SessionClientTest {
 		}
 		await(() -> received.size() == window);
 
-		long increments = published.stream().filter(c -> c.getHeaders().get(HEADER_SESSION_CREDIT) != null)
-				.mapToLong(c -> number(c.getHeaders().get(HEADER_SESSION_CREDIT))).sum();
-		assertThat(increments).as("the increments add up to the total").isEqualTo(2 * window);
+		// the last credit message goes out after the application took the last value
+		await(() -> increments() == 2 * window);
+		assertThat(increments()).as("the increments add up to the total").isEqualTo(2 * window);
 		await(() -> control("ping") != null);
 		assertThat(control("ping").getHeaders()).as("a ping is not counted by such a responder").doesNotContainKey(HEADER_SESSION_CREDIT);
+	}
+
+	/**
+	 * A ping told the total and with it put off the next credit message. A responder that knows
+	 * no totals learnt nothing from the ping: with a reader slower than half a window per ping it
+	 * never got credit again and stood still after the first window.
+	 */
+	@Test
+	void aPingDoesNotPutOffTheCreditOfAResponderThatKnowsNoTotals() throws Exception {
+		receive(0);
+		await(() -> control("ready") != null);
+		long window = number(control("ready").getHeaders().get(HEADER_SESSION_CREDIT));
+		for (int i = 0; i < window / 2 - 1; i++) {
+			value("v" + i);
+		}
+		await(() -> received.size() == window / 2 - 1);
+		await(() -> control("ping") != null);
+		assertThat(control("credit")).as("not yet half the window").isNull();
+
+		value("last of the half");
+
+		await(() -> control("credit") != null);
+		assertThat(number(control("credit").getHeaders().get(HEADER_SESSION_CREDIT))).isEqualTo(window / 2);
 	}
 
 	@Test
@@ -489,6 +512,12 @@ class SessionClientTest {
 
 	private void assertEnded() throws InterruptedException {
 		assertThat(streamEnded.await(10, TimeUnit.SECONDS)).as("the receive stream ends").isTrue();
+	}
+
+	/** @return what the increments sent to the responder add up to */
+	private long increments() {
+		return published.stream().filter(c -> c.getHeaders().get(HEADER_SESSION_CREDIT) != null)
+				.mapToLong(c -> number(c.getHeaders().get(HEADER_SESSION_CREDIT))).sum();
 	}
 
 	private void value(String text) {

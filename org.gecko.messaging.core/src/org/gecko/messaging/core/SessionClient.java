@@ -485,8 +485,10 @@ final class SessionClient implements MessagingSession {
 		if (granting.enabled() && receiving != null && !"close".equals(kind)) {
 			// every control message repeats the grant: one lost on the way is made up by the next
 			b.header(HEADER_SESSION_GRANTED, granting.total());
-			granting.announced();
 			if (!"ping".equals(kind)) {
+				// not with a ping: a responder that knows no totals learns nothing from it, and must get
+				// its credit message when half the window was taken since the last one
+				granting.announced();
 				// for a responder that knows no totals: what was granted since the last ready or credit
 				long more = granting.increment();
 				if (more > 0) {
