@@ -20,6 +20,8 @@ import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.osgi.util.promise.Deferred;
 import org.osgi.util.promise.Promise;
@@ -35,6 +37,11 @@ final class ByHandInstance extends AbstractMessagingInstance {
 	volatile int window = Integer.MAX_VALUE;
 	/** Whether the broker can be reached, see {@link #lose()}. */
 	volatile boolean up = true;
+	/** How often each subscription was made on one connection, by handle and connection. */
+	final Map<String, Integer> made = new ConcurrentHashMap<>();
+	/** The subscriptions the broker has on the current connection. */
+	final Set<SubscriptionHandle> onBroker = ConcurrentHashMap.newKeySet();
+	private volatile int connects;
 	private final List<SubscriptionHandle> subscriptions;
 	private final List<SimpleMessageContext> published;
 	private final List<Deferred<Void>> unconfirmed;
@@ -61,6 +68,8 @@ final class ByHandInstance extends AbstractMessagingInstance {
 		if (!up) {
 			throw new IOException("down");
 		}
+		connects++;
+		onBroker.clear();
 		return false;
 	}
 
@@ -104,11 +113,14 @@ final class ByHandInstance extends AbstractMessagingInstance {
 	@Override
 	protected void doSubscribe(SubscriptionHandle handle) {
 		subscriptions.add(handle);
+		made.merge(System.identityHashCode(handle) + "@" + connects, 1, Integer::sum);
+		onBroker.add(handle);
 	}
 
 	@Override
 	protected void doUnsubscribe(SubscriptionHandle handle) {
 		// the handle drops what still arrives
+		onBroker.remove(handle);
 	}
 
 }

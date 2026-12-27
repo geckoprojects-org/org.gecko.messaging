@@ -38,6 +38,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -128,6 +129,10 @@ public abstract class AbstractMessagingInstance {
 	private final MessageContext defaultContext;
 	/** How messages go on the wire, chosen in {@link #prepare()}. */
 	private volatile CloudEventBinding cloudEvents = CloudEventBinding.NONE;
+	/** Held for writing while one connection is replaced by the next, for reading by who subscribes. */
+	private final ReentrantReadWriteLock connecting = new ReentrantReadWriteLock();
+	/** Counts the connections made: a subscription is made once on each. Written under stateLock. */
+	private volatile long connection;
 	/** The send window: every message handed to the protocol is counted there. */
 	private final SendWindow sendWindow;
 
@@ -664,35 +669,51 @@ public abstract class AbstractMessagingInstance {
 			pendingConnect = null;
 		}
 		boolean sessionPresent;
-		try {
-			safeDisconnect();
-			sessionPresent = doConnect(config.connectTimeout());
-		} catch (Throwable t) {
-			safeDisconnect();
-			if (isFatal(t)) {
-				giveUp(t);
-				return;
-			}
-			LOG.log(Level.FINE, "Connect attempt of " + config.name() + " failed", t);
-			scheduleReconnect(t);
-			return;
-		}
 		boolean reconnect;
 		ConnectionState previous;
-		synchronized (stateLock) {
-			if (stopped) {
+		Throwable failed = null;
+		// No subscription is made on the broker while one connection is replaced by the next:
+		// it would not be known which of the two it was made on. What is added meanwhile is
+		// restored below.
+		connecting.writeLock().lock();
+		try {
+			try {
 				safeDisconnect();
+				sessionPresent = doConnect(config.connectTimeout());
+			} catch (Throwable t) {
+				safeDisconnect();
+				failed = t;
+				sessionPresent = false;
+			}
+			synchronized (stateLock) {
+				if (failed == null && stopped) {
+					safeDisconnect();
+					return;
+				}
+				previous = state;
+				reconnect = everConnected;
+				if (failed == null) {
+					connectedAt = System.nanoTime();
+					everConnected = true;
+					if (reconnect) {
+						reconnects++;
+					}
+					state = ConnectionState.CONNECTED;
+					connection++;
+					unannounced = previous;
+				}
+			}
+		} finally {
+			connecting.writeLock().unlock();
+		}
+		if (failed != null) {
+			if (isFatal(failed)) {
+				giveUp(failed);
 				return;
 			}
-			connectedAt = System.nanoTime();
-			previous = state;
-			reconnect = everConnected;
-			everConnected = true;
-			if (reconnect) {
-				reconnects++;
-			}
-			state = ConnectionState.CONNECTED;
-			unannounced = previous;
+			LOG.log(Level.FINE, "Connect attempt of " + config.name() + " failed", failed);
+			scheduleReconnect(failed);
+			return;
 		}
 		// restore before telling anyone: a listener that re-synchronises on a reconnect must
 		// find the subscriptions in place
@@ -701,8 +722,12 @@ public abstract class AbstractMessagingInstance {
 				continue;
 			}
 			try {
-				doSubscribe(h);
-				h.setConnected(true);
+				connecting.readLock().lock();
+				try {
+					subscribeOnce(h);
+				} finally {
+					connecting.readLock().unlock();
+				}
 			} catch (Exception e) {
 				if (state != ConnectionState.CONNECTED || !linkUp()) {
 					// lost again: the subscriptions stay, the next attempt restores them
@@ -1389,17 +1414,46 @@ public abstract class AbstractMessagingInstance {
 		}
 		SubscriptionHandle h = new SubscriptionHandle(this, ctx, sink, internal);
 		subscriptions.add(h);
-		if (state == ConnectionState.CONNECTED) {
+		// asked again now that it is in the set: stop() and giving up end the subscriptions they
+		// find there, and one added behind their back would never end
+		if (stopped || state == ConnectionState.CLOSED) {
+			subscriptions.remove(h);
+			h.markClosed();
+			throw new MessagingException("Messaging instance " + config.name() + " is " + (stopped ? "stopped" : "closed"));
+		}
+		// while a connection is being made the restore after it subscribes what is in the set
+		if (state == ConnectionState.CONNECTED && connecting.readLock().tryLock()) {
 			try {
-				doSubscribe(h);
-				h.setConnected(true);
+				if (state == ConnectionState.CONNECTED) {
+					subscribeOnce(h);
+				}
 			} catch (Exception e) {
 				subscriptions.remove(h);
 				h.markClosed();
 				throw e;
+			} finally {
+				connecting.readLock().unlock();
 			}
 		}
 		return h;
+	}
+
+	/**
+	 * Makes the subscription on the broker unless it is closed or was made on this connection
+	 * already. A new subscription and the restore after a connect both come here for a handle
+	 * added just as the instance connects; only one of them subscribes. Closing takes the same
+	 * lock, so that a closed handle is either not subscribed or unsubscribed again.
+	 */
+	private void subscribeOnce(SubscriptionHandle h) throws Exception {
+		synchronized (h.brokerLock) {
+			long current = connection;
+			if (h.isClosed() || h.subscribedOn == current) {
+				return;
+			}
+			doSubscribe(h);
+			h.subscribedOn = current;
+			h.setConnected(true);
+		}
 	}
 
 	/**
@@ -1413,11 +1467,14 @@ public abstract class AbstractMessagingInstance {
 			return;
 		}
 		subscriptions.remove(h);
-		if (state == ConnectionState.CONNECTED) {
-			try {
-				doUnsubscribe(h);
-			} catch (RuntimeException e) {
-				LOG.log(Level.FINE, "Unsubscribe failed", e);
+		synchronized (h.brokerLock) {
+			// only what was subscribed on this connection is on the broker
+			if (state == ConnectionState.CONNECTED && h.subscribedOn == connection) {
+				try {
+					doUnsubscribe(h);
+				} catch (RuntimeException e) {
+					LOG.log(Level.FINE, "Unsubscribe failed", e);
+				}
 			}
 		}
 		for (AcknowledgeSupport open : new ArrayList<>(h.openAcknowledgements)) {
