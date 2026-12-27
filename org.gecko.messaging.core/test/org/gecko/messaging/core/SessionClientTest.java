@@ -17,6 +17,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.*;
 
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -27,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
+import org.gecko.messaging.api.Message;
 import org.gecko.messaging.api.MessagingException;
 import org.gecko.messaging.api.replyto.MessagingSession;
 import org.gecko.messaging.api.runtime.ConnectionState;
@@ -278,6 +280,97 @@ class SessionClientTest {
 		assertThat(sent.get().getValue()).isEqualTo(4);
 		assertThat(published.subList(before, published.size())).extracting(SimpleMessageContext::getChannel)
 				.containsExactly("a", "b", DEFAULT_REPLY_CHANNEL_PREFIX + "c", "c", "d");
+	}
+
+	/** Sent without credit, a session filled the buffer of the handler and held the thread of the protocol. */
+	@Test
+	void aMessageBeyondTheCreditOfTheResponderIsNotSent() throws Exception {
+		credit(2);
+		assertThat(session.send(message("1")).getFailure()).isNull();
+		assertThat(session.send(message("2")).getFailure()).isNull();
+
+		assertThat(session.send(message("3")).getFailure()).as("two granted, two sent").hasMessageContaining("no credit");
+
+		credit(2); // repeated: a total, not two more
+		assertThat(session.send(message("3")).getFailure()).hasMessageContaining("no credit");
+		credit(3);
+		assertThat(session.send(message("3")).getFailure()).isNull();
+		assertThat(sentToResponder()).isEqualTo(3);
+	}
+
+	@Test
+	void aStreamSentWaitsForTheCreditOfTheResponder() throws Exception {
+		credit(1);
+		CompletableFuture<Promise<Long>> sent = CompletableFuture.supplyAsync(
+				() -> session.send(new PushStreamProvider().streamOf(Stream.of("1", "2", "3").map(this::message))));
+		await(() -> sentToResponder() == 1);
+		Thread.sleep(200);
+		assertThat(sentToResponder()).as("one granted").isEqualTo(1);
+
+		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "ping", HEADER_SESSION_CREDIT, 3));
+
+		assertThat(sent.get(5, TimeUnit.SECONDS).getValue()).as("a ping repeats the grant").isEqualTo(3);
+		assertThat(sentToResponder()).isEqualTo(3);
+	}
+
+	@Test
+	void aStreamWaitingForCreditFailsWhenTheSessionEnds() throws Exception {
+		credit(1);
+		CompletableFuture<Promise<Long>> sent = CompletableFuture.supplyAsync(
+				() -> session.send(new PushStreamProvider().streamOf(Stream.of("1", "2").map(this::message))));
+		await(() -> sentToResponder() == 1);
+
+		session.close();
+
+		assertThat(sent.get(5, TimeUnit.SECONDS).getFailure()).isNotNull();
+	}
+
+	/** A grant was an increment in a message sent once: lost, the responder waited for ever. */
+	@Test
+	void theCreditGrantedToTheResponderIsATotalRepeatedWithEveryControlMessage() throws Exception {
+		receive(0);
+		await(() -> control("ready") != null);
+		long window = number(control("ready").getHeaders().get(HEADER_SESSION_CREDIT));
+		assertThat(window).as("the receive buffer").isPositive();
+
+		for (int i = 0; i < window / 2; i++) {
+			value("v" + i);
+		}
+
+		await(() -> control("credit") != null);
+		assertThat(number(control("credit").getHeaders().get(HEADER_SESSION_CREDIT))).as("taken and the window")
+				.isEqualTo(window + window / 2);
+		// the responder never got it: the ping of a silent session says it again
+		await(() -> control("ping") != null);
+		assertThat(number(control("ping").getHeaders().get(HEADER_SESSION_CREDIT))).isGreaterThanOrEqualTo(window + window / 2);
+	}
+
+	private void credit(long total) {
+		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "credit", HEADER_SESSION_CREDIT, total));
+	}
+
+	private Message message(String text) {
+		return instance.newBuilder().content(ByteBuffer.wrap(text.getBytes(UTF_8))).buildMessage();
+	}
+
+	/** @return the messages of the application sent to the responder */
+	private long sentToResponder() {
+		return published.stream().skip(1).filter(c -> c.getHeaders().get(HEADER_SESSION) == null).count();
+	}
+
+	/** @return the last control message of that kind sent to the responder, {@code null} for none */
+	private SimpleMessageContext control(String kind) {
+		SimpleMessageContext found = null;
+		for (SimpleMessageContext c : published) {
+			if (kind.equals(c.getHeaders().get(HEADER_SESSION))) {
+				found = c;
+			}
+		}
+		return found;
+	}
+
+	private static long number(Object value) {
+		return Long.parseLong(String.valueOf(value));
 	}
 
 	private void receive(long millisPerMessage) throws Exception {

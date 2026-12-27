@@ -24,7 +24,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -79,8 +78,10 @@ final class SessionClient implements MessagingSession {
 	private final int credit;
 	/** Prefixes the channel the responder names must start with. */
 	private final List<String> sessionChannelAllowed;
-	/** Messages the application took since the last grant. */
-	private final AtomicInteger taken = new AtomicInteger();
+	/** What the requester grants the responder: the receive buffer, see {@link #credit}. */
+	private final SessionCredit.Grant granting;
+	/** The responder's credit for the messages sent to it; used once it granted any. */
+	private final SessionCredit.Gate sendCredit = new SessionCredit.Gate();
 	private final Deferred<MessagingSession> opened;
 	private final Deferred<Void> closed;
 	private final AtomicBoolean ended = new AtomicBoolean();
@@ -119,6 +120,7 @@ final class SessionClient implements MessagingSession {
 		}
 		SubscriptionBuffer buffer = receiveBuffer(instance, receiveExtensions);
 		this.credit = credit(buffer, context);
+		this.granting = new SessionCredit.Grant(credit);
 		this.complete = !buffer.dropsWhenFull();
 		List<String> more = MessagingConfiguration.prefixes(context.getExtensions().get(EXTENSION_SESSION_CHANNEL_ALLOWED));
 		List<String> allowed = new ArrayList<>(instance.getConfiguration().sessionChannelAllowed());
@@ -228,6 +230,7 @@ final class SessionClient implements MessagingSession {
 			if (channel == null || sendChannel != null) {
 				return;
 			}
+			sendCredit.granted(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_CREDIT)));
 			if (!MessagingConfiguration.allowed(sessionChannelAllowed, channel.toString())) {
 				// nothing goes there, not even close: the responder chose the channel
 				LOG.warning(() -> "Session " + id + ": the responder named a channel that is not allowed (sessionChannelAllowed)");
@@ -251,6 +254,8 @@ final class SessionClient implements MessagingSession {
 			}
 		} else if ("close".equals(kind)) {
 			closedByResponder(message, null);
+		} else if ("credit".equals(kind) || "ping".equals(kind)) {
+			sendCredit.granted(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_CREDIT)));
 		}
 	}
 
@@ -391,7 +396,7 @@ final class SessionClient implements MessagingSession {
 					// as the session ended, or is about to
 					closed.getPromise().onSuccess(v -> closeLater(h, null)).onFailure(t -> closeLater(h, t));
 				} else {
-					sendControl("ready", credit > 0 ? credit : null);
+					sendControl("ready");
 				}
 			});
 			if (credit > 0) {
@@ -406,11 +411,8 @@ final class SessionClient implements MessagingSession {
 	}
 
 	private void took() {
-		if (taken.incrementAndGet() >= Math.max(1, credit / 2)) {
-			int n = taken.getAndSet(0);
-			if (n > 0 && !ended.get() && !closing) {
-				sendControl("credit", n);
-			}
+		if (granting.took() >= 0 && !ended.get() && !closing) {
+			sendControl("credit");
 		}
 	}
 
@@ -419,6 +421,11 @@ final class SessionClient implements MessagingSession {
 		String channel = sendChannel;
 		if (channel == null || closing || ended.get()) {
 			return instance.promises().failed(new MessagingException("The session " + id + " is not open"));
+		}
+		if (!sendCredit.tryTake()) {
+			// a promise does not wait on the calling thread; a stream does, see send(PushStream)
+			return instance.promises().failed(new MessagingException("The responder of session " + id
+					+ " has not yet taken the messages sent before: no credit for another one"));
 		}
 		lastSent = System.nanoTime();
 		return instance.publish(message, toResponder(message.getContext(), channel));
@@ -432,6 +439,10 @@ final class SessionClient implements MessagingSession {
 			return instance.promises().failed(new MessagingException("The session " + id + " is not open"));
 		}
 		return instance.publish(messages.map(m -> {
+			// the thread delivering the stream waits while the responder is behind
+			if (!sendCredit.take(lease / 3, () -> closing || ended.get())) {
+				throw new MessagingException("The session " + id + " ended");
+			}
 			lastSent = System.nanoTime();
 			return instance.newBuilder().withContext(toResponder(m.getContext(), channel)).content(m.payload()).buildMessage();
 		}), null);
@@ -446,10 +457,6 @@ final class SessionClient implements MessagingSession {
 	}
 
 	private void sendControl(String kind) {
-		sendControl(kind, null);
-	}
-
-	private void sendControl(String kind, Integer credit) {
 		String channel = sendChannel;
 		if (channel == null) {
 			return;
@@ -457,8 +464,10 @@ final class SessionClient implements MessagingSession {
 		lastSent = System.nanoTime();
 		MessageContextBuilder b = instance.newBuilder().channel(channel).correlationId(id).header(HEADER_SESSION, kind)
 				.header(HEADER_REPLY_EXCHANGE, Boolean.TRUE);
-		if (credit != null) {
-			b.header(HEADER_SESSION_CREDIT, credit);
+		if (granting.enabled() && receiving != null && !"close".equals(kind)) {
+			// every control message repeats the grant: one lost on the way is made up by the next
+			b.header(HEADER_SESSION_CREDIT, granting.total());
+			granting.announced();
 		}
 		instance.publishControl(instance.newBuilder().buildMessage(), b.buildContext())
 				.onFailure(t -> LOG.log(Level.FINE, "Session " + id + ": could not send " + kind, t));
@@ -485,6 +494,7 @@ final class SessionClient implements MessagingSession {
 		if (t != null) {
 			t.cancel(false);
 		}
+		sendCredit.end();
 		closeLater(control, null);
 		closeLater(receiving, failure);
 		if (failure == null) {

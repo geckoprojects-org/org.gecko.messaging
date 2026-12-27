@@ -17,7 +17,6 @@ import static org.gecko.messaging.api.MessagingConstants.*;
 
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -60,9 +59,10 @@ final class SessionResponder {
 	private volatile PushStream<Message> responses;
 	private volatile Supplier<MessageContextBuilder> responseBuilders;
 	private volatile ScheduledFuture<?> timer;
-	/** The requester's credit: messages it may still receive; used once it granted any. */
-	private final Semaphore credit = new Semaphore(0);
-	private volatile boolean credited;
+	/** The requester's credit for the handler's stream; used once it granted any. */
+	private final SessionCredit.Gate credit = new SessionCredit.Gate();
+	/** What the responder grants the requester: the buffer of the handler's stream of messages. */
+	private final SessionCredit.Grant granting;
 	/** Messages of the handler's stream sent, also when the publish failed and was skipped. */
 	private final AtomicLong sent = new AtomicLong();
 
@@ -76,6 +76,9 @@ final class SessionResponder {
 		this.lease = lease;
 		this.open = open;
 		this.messages = new HeldSource(instance.getConfiguration().bufferSize());
+		// a buffer that drops when full needs no credit: nothing waits for room in it
+		SubscriptionBuffer buffer = instance.buffer(new SimpleMessageContextBuilder().channel(channel).buildSimple());
+		this.granting = new SessionCredit.Grant(buffer.dropsWhenFull() ? 0 : buffer.size());
 	}
 
 	/**
@@ -134,6 +137,16 @@ final class SessionResponder {
 			}
 		}, true);
 		PushStream<Message> in = instance.stream(messages, new SimpleMessageContextBuilder().channel(channel).buildSimple());
+		if (granting.enabled()) {
+			// taken by the handler: grant the requester as much again
+			in = in.map(m -> {
+				long total = granting.took();
+				if (total >= 0 && !ended.get()) {
+					sendControl("credit", false);
+				}
+				return m;
+			});
+		}
 		PushStream<Message> out = handler.handleSession(request, in, responseBuilders);
 		if (out == null) {
 			throw new IllegalStateException("The session handler returned no stream");
@@ -145,6 +158,7 @@ final class SessionResponder {
 		lastSent = System.nanoTime();
 		instance.publishControl(instance.newBuilder().buildMessage(), instance.newBuilder().channel(replyChannel).correlationId(id)
 				.header(HEADER_SESSION, "accept").header(HEADER_SESSION_CHANNEL, channel).header(HEADER_SESSION_LEASE, lease)
+				.header(HEADER_SESSION_CREDIT, granting.enabled() ? granting.total() : null)
 				.header(HEADER_REPLY_EXCHANGE, Boolean.TRUE)
 				.buildContext()).onFailure(t -> end(t, false));
 	}
@@ -156,8 +170,18 @@ final class SessionResponder {
 		lastSeen = System.nanoTime();
 		Object kind = message.getContext().getHeaders().get(HEADER_SESSION);
 		if (kind == null) {
+			if (!granting.received()) {
+				// never wait for room on the thread of the protocol: the credit of the requester
+				// arrives on it, and the handler may wait for that credit before it takes more
+				MessagingException overrun = new MessagingException("The requester of session " + id
+						+ " sent more messages than it was granted (" + granting.total() + ")");
+				LOG.warning(overrun::getMessage);
+				sendControl("close", true);
+				end(overrun, false);
+				return;
+			}
 			messages.offer(message);
-		} else if ("credit".equals(kind)) {
+		} else if ("credit".equals(kind) || "ping".equals(kind)) {
 			grant(message);
 		} else if ("ready".equals(kind)) {
 			// before the responses start: the first message already waits for credit
@@ -171,30 +195,17 @@ final class SessionResponder {
 		}
 	}
 
-	/** Adds the credit a control message grants; a requester that never grants any gets none. */
+	/** Takes the credit a control message names; a requester that never names any gets none. */
 	private void grant(Message message) {
-		Long n = Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_CREDIT));
-		if (n != null && n > 0) {
-			// remote input: bounded, so that the permits never overflow
-			credit.release((int) Math.min(n, MAX_GRANT));
-			credited = true;
-		}
+		credit.granted(Extensions.number(message.getContext().getHeaders().get(HEADER_SESSION_CREDIT)));
 	}
-
-	/** Most credit one control message grants. */
-	private static final int MAX_GRANT = 1 << 20;
 
 	/**
 	 * Waits in the delivering thread for credit, as a stream publish waits for room in the send
 	 * window: the handler's stream is held back while the requester is behind.
 	 */
 	private void awaitCredit() throws InterruptedException {
-		while (!credit.tryAcquire(Math.max(1, lease / 3), TimeUnit.MILLISECONDS)) {
-			if (ended.get()) {
-				break;
-			}
-		}
-		if (ended.get()) {
+		if (!credit.take(lease / 3, ended::get)) {
 			throw new MessagingException("The session " + id + " ended");
 		}
 	}
@@ -206,9 +217,7 @@ final class SessionResponder {
 			return;
 		}
 		instance.publish(out.map(m -> {
-			if (credited) {
-				awaitCredit();
-			}
+			awaitCredit();
 			lastSent = System.nanoTime();
 			Message marked = ReplyToWhiteboard.marked(instance, m);
 			sent.incrementAndGet();
@@ -286,6 +295,10 @@ final class SessionResponder {
 		}
 		if ("close".equals(kind)) {
 			b.header(HEADER_SESSION_COUNT, sent.get());
+		} else if (granting.enabled()) {
+			// every control message repeats the grant: one lost on the way is made up by the next
+			b.header(HEADER_SESSION_CREDIT, granting.total());
+			granting.announced();
 		}
 		instance.publishControl(instance.newBuilder().buildMessage(), b.buildContext())
 				.onFailure(t -> LOG.log(Level.FINE, "Session " + id + ": could not send " + kind, t));
@@ -311,7 +324,7 @@ final class SessionResponder {
 		}
 		messages.end(failure);
 		// a delivering thread waiting for credit sees the end
-		credit.release(MAX_GRANT);
+		credit.end();
 		PushStream<Message> out = responses;
 		if (out != null) {
 			out.close();
