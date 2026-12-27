@@ -936,6 +936,10 @@ took half its window since the total it told last.
   protocol, as the requester's credit arrives on that thread and the handler may wait for that
   credit before it takes more. An `accept` without the header (an older responder) means no
   credit.
+- *Acknowledgement.* A message of a session whose receiver grants credit is acknowledged to the
+  broker when it reaches the buffer, not when the application takes it: the credit bounds what
+  is there, and unread messages of one session must not fill the window the broker has for the
+  whole connection. Without credit it is acknowledged when taken, as on any subscription.
 - *Ends that know no totals.* Before `replysessiongranted` a requester granted with the header
   `replysessioncredit=n` of `ready` and `credit`: n messages more, an increment, and a responder
   granted nothing. Both still work with an end of this specification. A requester sends
@@ -1121,6 +1125,9 @@ headers (as extensions), correlation (`correlationid`), reply-to (`replyto`) and
 `contentType`, `headers`, `replyTo`, `replyToMany`, `replyToSubscription`,
 `generateCorrelationId`, `generateReplyChannel`. Data is embedded as JSON for `application/json`
 or `*+json` content types if valid JSON, as string for `text/*`, otherwise as `data_base64`.
+The size limit of the protocol holds for the envelope as it is sent: a publish whose envelope
+exceeds it fails, also when its payload alone was within the limit (binary data grows by a third
+as `data_base64`).
 Header names become attribute names: lower-case letters and digits only. A publish fails
 with `MessagingException` when a header cannot travel as an attribute: its attribute name is one
 of the event itself (`id`, `source`, `type`, `time`, `subject`, `specversion`, `dataschema`,

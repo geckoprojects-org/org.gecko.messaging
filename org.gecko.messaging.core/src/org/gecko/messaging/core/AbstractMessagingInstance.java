@@ -145,7 +145,7 @@ public abstract class AbstractMessagingInstance {
 	private final PublishWait publishWait;
 	/** Stream publishes waiting for the connection wait on it, {@code streamPublishAwaitConnection}. */
 	private final Object connectedSignal = new Object();
-	private final CloudEventBinding.Wire wire = this::doPublish;
+	private final CloudEventBinding.Wire wire = this::publishOnWire;
 
 	private final ReconnectBackoff backoff;
 	private final Object stateLock = new Object();
@@ -403,6 +403,20 @@ public abstract class AbstractMessagingInstance {
 	 */
 	protected String defaultQueuePolicy() {
 		return "BLOCK";
+	}
+
+	/**
+	 * Hands a message to the protocol as it goes on the wire. The limit of the protocol is checked
+	 * here once more: a structured CloudEvent is larger than the payload checked at the publish, by
+	 * its attributes and, for binary data, by a third. Sent, the receiver dropped it or closed the
+	 * connection, and the publisher was told nothing.
+	 */
+	private Promise<Void> publishOnWire(SimpleMessageContext context, ByteBuffer payload) throws Exception {
+		long max = maxMessageSize();
+		if (max > 0 && payload.remaining() > max) {
+			throw new MessagingException("The message of " + payload.remaining() + " bytes as it goes on the wire exceeds the limit of " + max);
+		}
+		return doPublish(context, payload);
 	}
 
 	/**

@@ -16,6 +16,8 @@ package org.gecko.messaging.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.MESSAGING_NAME_PROPERTY;
 
+import org.gecko.messaging.api.MessagingException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -243,6 +245,26 @@ class SendWindowTest {
 
 		assertThat(byHand.getConnectionState()).isNotEqualTo(ConnectionState.CONNECTED);
 		assertThat(heard.get(heard.size() - 1)).as("heard: %s", heard).isNotEqualTo(ConnectionState.CONNECTED);
+	}
+
+	/**
+	 * The limit of the protocol was checked on the payload, before the structured envelope was
+	 * built around it: the promise resolved for a message the receiver dropped as too large.
+	 */
+	@Test
+	void aCloudEventLargerThanTheProtocolTakesFailsItsPublish() throws Exception {
+		ByHandInstance byHand = start(Map.of("cloudEvents", "structured"), Integer.MAX_VALUE);
+		byHand.maxSize = 1000;
+
+		Promise<Void> fits = byHand.publish(byHand.newBuilder().channel("c").contentType("application/octet-stream")
+				.content(ByteBuffer.wrap(new byte[300])).buildMessage(), null);
+		Promise<Void> tooLarge = byHand.publish(byHand.newBuilder().channel("c").contentType("application/octet-stream")
+				.content(ByteBuffer.wrap(new byte[900])).buildMessage(), null);
+
+		assertThat(fits.getFailure()).isNull();
+		assertThat(tooLarge.getFailure()).as("900 bytes are 1200 as base64").isInstanceOf(MessagingException.class)
+				.hasMessageContaining("on the wire");
+		assertThat(published).hasSize(1);
 	}
 
 	@Test

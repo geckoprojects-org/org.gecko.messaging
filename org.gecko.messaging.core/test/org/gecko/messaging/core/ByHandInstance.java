@@ -80,6 +80,14 @@ final class ByHandInstance extends AbstractMessagingInstance {
 		// nothing to disconnect
 	}
 
+	/** The largest message of the protocol, {@code 0} for no limit. */
+	volatile long maxSize;
+
+	@Override
+	protected long maxMessageSize() {
+		return maxSize;
+	}
+
 	@Override
 	protected int protocolSendWindow() {
 		return window;
