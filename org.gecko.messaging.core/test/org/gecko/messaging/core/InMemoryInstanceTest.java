@@ -1014,7 +1014,11 @@ class InMemoryInstanceTest {
 		}
 		await(() -> i.getRuntimeDTO().subscriptions[0].droppedMessages >= 3);
 		gate.release.countDown();
-		await(() -> gate.handled.contains("P8"));
+		try {
+			await(() -> gate.handled.contains("P8"));
+		} catch (AssertionError e) {
+			throw new AssertionError("handled " + gate.handled + " dropped " + i.getRuntimeDTO().subscriptions[0].droppedMessages, e);
+		}
 		// every gap in what arrives ends at a key frame: no frame without its group start
 		List<String> handled = gate.handled;
 		for (int n = 1; n < handled.size(); n++) {

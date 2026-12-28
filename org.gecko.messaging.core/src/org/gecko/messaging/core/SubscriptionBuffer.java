@@ -80,6 +80,8 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 	 * message of a group while the messages before it are discarded. Guarded by this.
 	 */
 	private boolean gap;
+	/** Messages that start a group, in the queue or taken from it and not yet reported; guarded by this. */
+	private int groupStarts;
 
 	private SubscriptionBuffer(int size, long maxBytes, Policy policy, String groupHeader) {
 		this.size = size;
@@ -187,9 +189,12 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 							}
 							break;
 						}
-						if (groupHeader != null && queue.isEmpty() && !startsGroup(event)) {
-							// the whole group up to here is gone: this message and the rest of
-							// its group are of no use
+						if (groupHeader != null && groupStarts == 0 && !startsGroup(event)) {
+							// no start of a group is left behind what was discarded, so it was
+							// of the group of this message: the message and the rest of its
+							// group are of no use. An empty queue does not tell: the stream may
+							// hold the start of the group, taken from the queue and not yet
+							// reported
 							skipping = true;
 							dropped(event.getData());
 							return;
@@ -207,6 +212,9 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 			}
 			messages++;
 			bytes += n;
+			if (groupHeader != null && startsGroup(event.getData())) {
+				groupStarts++;
+			}
 		}
 	}
 
@@ -249,6 +257,9 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 		Message message = event.getData();
 		messages--;
 		bytes -= bytes(message);
+		if (groupHeader != null && startsGroup(message)) {
+			groupStarts--;
+		}
 		dropped(message);
 	}
 
@@ -330,7 +341,8 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 			messages--;
 			bytes -= bytes(message);
 			notifyAll();
-			if (gap && startsGroup(message)) {
+			if (groupHeader != null && startsGroup(message)) {
+				groupStarts--;
 				gap = false;
 			}
 			drop = gap;
