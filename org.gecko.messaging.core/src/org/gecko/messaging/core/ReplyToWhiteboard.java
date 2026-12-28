@@ -379,12 +379,13 @@ final class ReplyToWhiteboard {
 				Message response;
 				try {
 					response = ((ReplyToSingleSubscriptionHandler) b.handler).handleResponse(request, responseBuilder(request, reply));
-				} catch (RuntimeException e) {
+				} catch (RuntimeException | LinkageError | StackOverflowError e) {
+					// also what a handler fails with after its bundle was refreshed, or in a recursion
 					LOG.log(Level.WARNING, "Reply-to handler " + b.reference + " failed", e);
 					if (reply != null) {
 						// the requester learns of the failure now, not when its timeout ends
 						instance.publishResponse(responseBuilder(request, reply).header(HEADER_REPLY_ERROR, RESPONDER_FAILED).buildMessage(),
-								null);
+								null).onFailure(t -> LOG.log(Level.WARNING, "Could not tell the requester of the failure of " + b.reference, t));
 					}
 					return;
 				}
@@ -393,8 +394,17 @@ final class ReplyToWhiteboard {
 							t -> LOG.log(Level.WARNING, "Could not publish the response of " + b.reference, t));
 				}
 			}
-		} catch (RuntimeException e) {
+		} catch (RuntimeException | LinkageError | StackOverflowError e) {
 			LOG.log(Level.WARNING, "Reply-to handler " + b.reference + " failed", e);
+			if (b.many && reply != null) {
+				// the requester of many responses learns of it as well: the end, with the failure
+				try {
+					instance.publishControl(responseBuilder(request, reply).header(HEADER_REPLY_COMPLETE, Boolean.TRUE)
+							.header(HEADER_REPLY_ERROR, RESPONDER_FAILED).buildMessage(), null);
+				} catch (RuntimeException t) {
+					LOG.log(Level.WARNING, "Could not tell the requester of the failure of " + b.reference, t);
+				}
+			}
 		}
 	}
 

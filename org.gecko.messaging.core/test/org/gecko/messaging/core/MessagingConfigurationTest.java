@@ -16,6 +16,7 @@ package org.gecko.messaging.core;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
@@ -105,6 +106,31 @@ class MessagingConfigurationTest {
 		assertThat(Features.hasWildcard("a/#")).isTrue();
 		assertThat(Features.hasWildcard("a/b+c/#d")).as("only whole segments").isFalse();
 		assertThat(Features.hasWildcard("a/b")).isFalse();
+	}
+
+	@Test
+	void anEmptyPrefixAllowsNothing() {
+		// every channel starts with "": it must not act as '*'
+		for (Object empty : new Object[] { new String[] { "" }, List.of(" "), "", " , " }) {
+			MessagingConfiguration c = config(Map.of("osgi.messaging.name", "x", "replyToAllowed", empty));
+			assertThat(c.replyToAllowed("devices/x/cmd")).as("replyToAllowed %s", empty).isFalse();
+			assertThat(c.replyToAllowed("osgi/messaging/reply/other/1")).as("the default applies").isTrue();
+		}
+		MessagingConfiguration blanks = config(Map.of("osgi.messaging.name", "x", "replyToAllowed", new String[] { " app/ " }));
+		assertThat(blanks.replyToAllowed("app/1")).as("entries are trimmed").isTrue();
+	}
+
+	@Test
+	void namesOfValuesDoNotDependOnTheLocale() {
+		Locale before = Locale.getDefault();
+		Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+		try {
+			MessagingConfiguration c = config(Map.of("osgi.messaging.name", "x", "queuePolicy", "fail", "cloudEvents", "BINARY"));
+			assertThat(c.queuePolicy("BLOCK")).isEqualTo("FAIL");
+			assertThat(c.cloudEventsMode()).isEqualTo("binary");
+		} finally {
+			Locale.setDefault(before);
+		}
 	}
 
 }

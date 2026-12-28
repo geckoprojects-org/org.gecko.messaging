@@ -163,6 +163,10 @@ public abstract class AbstractMessagingInstance {
 	private boolean everConnected;
 	private boolean stopped;
 	private int attempt;
+	/** Messages that could not be decoded. */
+	private final AtomicLong undecodable = new AtomicLong();
+	/** Connect attempts that failed in a row, and connections that did not hold; guarded by stateLock. */
+	private int failedInARow;
 	/** When the current connection was made, {@link System#nanoTime()}; under stateLock. */
 	private long connectedAt;
 	private long reconnects;
@@ -224,6 +228,9 @@ public abstract class AbstractMessagingInstance {
 		String name = config.name();
 		this.scheduler = new ScheduledThreadPoolExecutor(1, threads("msg-" + name + "-scheduler"));
 		this.scheduler.setRemoveOnCancelPolicy(true);
+		// as the other threads: gone when there is nothing to wait for
+		this.scheduler.setKeepAliveTime(30, TimeUnit.SECONDS);
+		this.scheduler.allowCoreThreadTimeOut(true);
 		this.scheduler.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
 		if (config.virtualWorkers()) {
 			// a virtual thread per task: a handler that blocks holds back no other; the buffers and
@@ -778,6 +785,9 @@ public abstract class AbstractMessagingInstance {
 				return;
 			}
 			LOG.log(Level.FINE, "Connect attempt of " + config.name() + " failed", failed);
+			synchronized (stateLock) {
+				failedInARow++;
+			}
 			scheduleReconnect(failed);
 			return;
 		}
@@ -855,7 +865,7 @@ public abstract class AbstractMessagingInstance {
 			if (stopped || pendingConnect != null) {
 				return;
 			}
-			if (!backoff.exhausted(attempt)) {
+			if (!backoff.exhausted(failedInARow)) {
 				long delay = backoff.delay(attempt, ThreadLocalRandom.current().nextDouble());
 				attempt++;
 				pendingConnect = scheduler.schedule(this::connectAttempt, delay, TimeUnit.MILLISECONDS);
@@ -863,7 +873,7 @@ public abstract class AbstractMessagingInstance {
 			}
 		}
 		giveUp(new MessagingException("Messaging instance " + config.name() + " gave up after " + backoff.maxAttempts()
-				+ " connect attempts (reconnectMaxAttempts)", cause));
+				+ " failed connect attempts in a row (reconnectMaxAttempts)", cause));
 	}
 
 	/**
@@ -919,6 +929,9 @@ public abstract class AbstractMessagingInstance {
 			// (a client id taken over, a broker refusing after the handshake) keeps backing off
 			if (System.nanoTime() - connectedAt >= TimeUnit.MILLISECONDS.toNanos(config.reconnectStableAfter())) {
 				attempt = 0;
+				failedInARow = 0;
+			} else {
+				failedInARow++;
 			}
 		}
 		scheduleReconnect(cause);
@@ -1635,7 +1648,9 @@ public abstract class AbstractMessagingInstance {
 			message = cloudEvents.decode(messageContext, payload);
 		} catch (RuntimeException | StackOverflowError e) {
 			// remote input: no stack trace per message at WARNING, it would flood the log
-			LOG.warning(() -> "Dropping an undecodable message on " + h + ": " + e.getClass().getSimpleName());
+			// the first at WARNING, the others at FINE: who sends one sends many
+			LOG.log(undecodable.getAndIncrement() == 0 ? Level.WARNING : Level.FINE, () -> "Dropping an undecodable message on " + h
+					+ ": " + e.getClass().getSimpleName() + " (further ones are logged at FINE and counted as dropped)");
 			LOG.log(Level.FINE, "Undecodable message", e);
 			h.dropped();
 			if (acknowledger != null) {
