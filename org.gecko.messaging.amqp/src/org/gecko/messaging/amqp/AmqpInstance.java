@@ -116,7 +116,7 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 	 */
 	private final ReentrantLock publishLock = new ReentrantLock();
 	/** Publishes waiting for their confirm, by delivery tag. */
-	private final ConcurrentNavigableMap<Long, Deferred<Void>> unconfirmed = new ConcurrentSkipListMap<>();
+	private volatile ConcurrentNavigableMap<Long, Deferred<Void>> unconfirmed = new ConcurrentSkipListMap<>();
 	/** Exchanges and queues declared on this connection, so a publish declares only once. */
 	private final Set<String> declared = ConcurrentHashMap.newKeySet();
 
@@ -243,15 +243,18 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 	private Channel openPublishChannel(Connection c) throws IOException {
 		Channel ch = channel(c);
 		ch.confirmSelect();
+		// the publishes of this channel: its tags start at one, and a listener of a channel that
+		// went must not settle those of the next
+		ConcurrentNavigableMap<Long, Deferred<Void>> unconfirmed = new ConcurrentSkipListMap<>();
 		ch.addConfirmListener(new ConfirmListener() {
 			@Override
 			public void handleAck(long tag, boolean multiple) {
-				settle(tag, multiple, null);
+				settle(unconfirmed, tag, multiple, null);
 			}
 
 			@Override
 			public void handleNack(long tag, boolean multiple) {
-				settle(tag, multiple, new MessagingException("The broker refused the message"));
+				settle(unconfirmed, tag, multiple, new MessagingException("The broker refused the message"));
 			}
 		});
 		ch.addReturnListener((code, text, exchange, routingKey, properties, body) -> {
@@ -268,10 +271,12 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 			unconfirmed.values().forEach(d -> d.fail(failure));
 			unconfirmed.clear();
 		});
+		this.unconfirmed = unconfirmed;
 		return ch;
 	}
 
-	private void settle(long tag, boolean multiple, Throwable failure) {
+	private static void settle(ConcurrentNavigableMap<Long, Deferred<Void>> unconfirmed, long tag, boolean multiple,
+			Throwable failure) {
 		if (!multiple) {
 			Deferred<Void> d = unconfirmed.remove(tag);
 			if (d != null) {
@@ -379,6 +384,41 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 	}
 
 	/** Declares an exchange or queue if the context asks for it, once per connection. */
+	/**
+	 * Before a publish: declares the queue or exchange if asked to, and otherwise makes sure once
+	 * per connection that an exchange named by the message exists. On a channel of its own, so
+	 * that a refusal (a declaration that differs from what exists, a missing exchange) fails this
+	 * publish and not those in flight.
+	 */
+	private void aside(MessageContext context, String name, boolean queue) throws IOException {
+		boolean create = flag(context, EXTENSION_AUTO_CREATE);
+		String key = (create ? queue ? "q:" : "x:" : "e:") + name;
+		if (queue && !create || declared.contains(key)) {
+			return; // a missing queue is told by the returned message
+		}
+		Channel ch = channel(connection());
+		try {
+			if (create) {
+				declare(ch, context, name, queue);
+			} else {
+				ch.exchangeDeclarePassive(name);
+				declared.add(key);
+			}
+		} catch (IOException e) {
+			throw new MessagingException("AMQP instance " + getName() + " cannot publish to " + (queue ? "queue '" : "exchange '")
+					+ name + "': " + reason(e), e);
+		} finally {
+			if (ch.isOpen()) {
+				close(ch);
+			}
+		}
+	}
+
+	private static String reason(IOException e) {
+		Throwable cause = e.getCause() == null ? e : e.getCause();
+		return cause.getMessage();
+	}
+
 	private void declare(Channel ch, MessageContext context, String name, boolean queue) throws IOException {
 		if (!flag(context, EXTENSION_AUTO_CREATE) || !declared.add((queue ? "q:" : "x:") + name)) {
 			return;
@@ -416,21 +456,24 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 					+ config.connectTimeout() + " ms");
 		}
 		try {
-			Channel ch = publishChannel();
 			String exchange;
 			String routingKey;
+			// what can fail for this message alone is done on a channel of its own: an error on
+			// the publish channel closes it and fails every publish in flight
 			if (queue) {
-				declare(ch, context, context.getChannel(), true);
+				aside(context, context.getChannel(), true);
 				exchange = "";
 				routingKey = context.getChannel();
 			} else if (extension != null) {
-				declare(ch, context, context.getChannel(), false);
+				aside(context, context.getChannel(), false);
 				exchange = context.getChannel();
 				routingKey = extension;
 			} else {
 				exchange = topicExchange;
 				routingKey = context.getChannel();
 			}
+			Channel ch = publishChannel();
+			ConcurrentNavigableMap<Long, Deferred<Void>> unconfirmed = this.unconfirmed;
 			long tag = ch.getNextPublishSeqNo();
 			// a confirmed message for a queue comes back if the queue does not exist; the tag
 			// tells which one it was
