@@ -239,10 +239,24 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		return c != null && c.isOpen();
 	}
 
-	private void ping() {
+	/** @return the session to the base path, by which the instance knows that the hub is there */
+	ChannelSession controlSession() {
+		return control;
+	}
+
+	void ping() {
 		// a periodic task that throws once never runs again
 		try {
 			ChannelSession c = control;
+			if (c != null && c.silentFor() > 2 * keepAliveMillis) {
+				// Two pings without a pong. The idle timeout does not see this: a write that
+				// succeeds counts as activity, and on a line that is dead without a word the
+				// pings go into the socket buffer for minutes. The control session reads all
+				// the time, so its silence is the hub's
+				c.dead(new MessagingException("The hub of " + getName() + " answered no ping for "
+						+ c.silentFor() + " ms: the connection is taken as lost"));
+				return;
+			}
 			if (c != null) {
 				c.ping();
 			}
@@ -474,6 +488,8 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		private final String channel;
 		private volatile Session session;
 		private volatile boolean closing;
+		/** When the peer was last heard, a frame of any kind. */
+		volatile long lastHeard = System.nanoTime();
 		/**
 		 * Messages received and not yet taken by every subscription: the next frame is read only
 		 * while fewer than {@link #window} are, so that a slow subscriber holds the messages back
@@ -520,6 +536,20 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			}
 		}
 
+		/** @return the milliseconds since the peer was last heard */
+		long silentFor() {
+			return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastHeard);
+		}
+
+		/** The peer does not answer: the session ends without a closing handshake nobody would read. */
+		void dead(Throwable cause) {
+			Session s = session;
+			lost(cause);
+			if (s != null) {
+				s.disconnect();
+			}
+		}
+
 		void close() {
 			closing = true;
 			Session s = session;
@@ -560,16 +590,19 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 
 		@Override
 		public void onWebSocketPing(ByteBuffer payload) {
+			lastHeard = System.nanoTime();
 			demand();
 		}
 
 		@Override
 		public void onWebSocketPong(ByteBuffer payload) {
+			lastHeard = System.nanoTime();
 			demand();
 		}
 
 		@Override
 		public void onWebSocketBinary(ByteBuffer payload, Callback callback) {
+			lastHeard = System.nanoTime();
 			byte[] bytes = new byte[payload.remaining()];
 			payload.get(bytes);
 			callback.succeed();
@@ -578,6 +611,7 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 
 		@Override
 		public void onWebSocketText(String text) {
+			lastHeard = System.nanoTime();
 			received(text.getBytes(UTF_8));
 		}
 

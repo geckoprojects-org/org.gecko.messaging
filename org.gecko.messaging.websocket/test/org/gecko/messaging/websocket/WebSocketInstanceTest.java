@@ -168,6 +168,27 @@ class WebSocketInstanceTest {
 		}
 	}
 
+	/** The idle timeout does not see a dead line: every ping written counts as activity. */
+	@Test
+	void aHubThatAnswersNoPingIsTakenAsLost() throws Exception {
+		List<ConnectionState> states = new CopyOnWriteArrayList<>();
+		instance.addConnectionListener(e -> states.add(e.state()));
+		// answered: nothing happens
+		instance.ping();
+		Thread.sleep(300);
+		assertThat(instance.getConnectionState()).isEqualTo(ConnectionState.CONNECTED);
+		// as if the hub had been silent for two minutes
+		instance.controlSession().lastHeard = System.nanoTime() - TimeUnit.MINUTES.toNanos(2);
+		instance.ping();
+		long end = System.currentTimeMillis() + 5000;
+		while (!states.contains(ConnectionState.DISCONNECTED) && System.currentTimeMillis() < end) {
+			Thread.sleep(20);
+		}
+		assertThat(states).contains(ConnectionState.DISCONNECTED);
+		// the hub is there, in fact: the instance comes back
+		awaitConnected(instance);
+	}
+
 	/** A ';' starts a path parameter, which a server drops: 'a;x' must not be the channel 'a'. */
 	@Test
 	void aPathParameterIsPartOfTheChannelName() throws Exception {

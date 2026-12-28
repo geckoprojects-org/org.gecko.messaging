@@ -1380,7 +1380,7 @@ subscriptions may receive it twice.
 | Protocol / factory PID | `websocket` / `org.gecko.messaging.websocket` |
 | Client | Jetty 12 WebSocket client |
 | Model | raw WebSocket; channel `a/b` of base `ws://host/m` is the WebSocket `ws://host/m/a/b`; a hub relays every message of a path to all sessions of the path, **including the sender** |
-| Sessions | one per channel in use (publish and receive) plus one control session on the base URI; the loss of any session triggers reconnect and restore; every session pinged each `keepAliveInterval` |
+| Sessions | one per channel in use (publish and receive) plus one control session on the base URI; the loss of any session triggers reconnect and restore; every session pinged each `keepAliveInterval`; a control session that hears nothing from the hub for two intervals is taken as lost (the idle timeout does not see a line that is dead without a word: every ping written counts as activity) |
 | Channels | relative path; empty, `.` and `..` segments refused with `MessagingException`; no wildcards, no queues |
 | Frames | sent as binary; received text frames taken as UTF-8 bytes |
 | Features | `publishSubscribe`, `autoCreate`; content type, headers and reply-to only with structured CloudEvents; binary CloudEvents refused |
