@@ -65,6 +65,15 @@ class FieldsTest {
 	}
 
 	@Test
+	void aWholeNumberIsADoubleToo() {
+		// JSON has one number type: a sender writes 21 for 21.0
+		Fields f = fields("t", null, "t:double");
+		assertThat(f.mistyped(Map.of("t", 21L))).isNull();
+		assertThat(f.mistyped(Map.of("t", 21.5))).isNull();
+		assertThat(f.mistyped(Map.of("t", "21"))).isEqualTo("t");
+	}
+
+	@Test
 	void requiredAndTypes() {
 		Fields f = fields("id, n, meta.owner", "id, meta.owner", "n:long, id:string");
 		assertThat(f.missing(Map.of("id", "1", "meta", Map.of("owner", "o")))).isNull();

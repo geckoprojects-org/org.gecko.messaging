@@ -192,7 +192,9 @@ final class Fields {
 		return switch (type) {
 			case "string" -> v instanceof String;
 			case "long" -> v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte;
-			case "double" -> v instanceof Double || v instanceof Float;
+			// a whole number is one too: JSON has one number type, and 21.0 is written as 21
+			case "double" -> v instanceof Double || v instanceof Float || v instanceof Long || v instanceof Integer || v instanceof Short
+					|| v instanceof Byte;
 			case "number" -> v instanceof Number;
 			case "boolean" -> v instanceof Boolean;
 			case "map" -> v instanceof Map;

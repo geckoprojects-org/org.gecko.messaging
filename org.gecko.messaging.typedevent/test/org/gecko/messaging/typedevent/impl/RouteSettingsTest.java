@@ -50,4 +50,14 @@ class RouteSettingsTest {
 		}
 	}
 
+	@Test
+	void anAllowListNamesAField() {
+		for (Object none : new Object[] { "", " ", " , " }) {
+			Map<String, Object> props = route();
+			props.put(FIELDS, none);
+			assertThatThrownBy(() -> new RouteSettings(props)).as("fields '%s'", none).isInstanceOf(IllegalArgumentException.class)
+					.hasMessageContaining(FIELDS);
+		}
+	}
+
 }
