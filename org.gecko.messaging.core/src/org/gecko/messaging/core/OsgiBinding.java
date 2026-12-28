@@ -108,11 +108,19 @@ final class OsgiBinding {
 		}
 	}
 
-	/** Closes the reply-to whiteboard and unregisters the services. */
-	void unregister() {
+	/**
+	 * Closes the reply-to whiteboard, while the instance still publishes: the sessions of its
+	 * handlers end, and their requesters are told so instead of waiting for the lease to run out.
+	 */
+	void closeWhiteboard() {
 		if (whiteboard != null) {
 			whiteboard.close();
 		}
+	}
+
+	/** Closes the reply-to whiteboard, if it is not yet, and unregisters the services. */
+	void unregister() {
+		closeWhiteboard();
 		for (ServiceRegistration<?> r : registrations) {
 			try {
 				r.unregister();

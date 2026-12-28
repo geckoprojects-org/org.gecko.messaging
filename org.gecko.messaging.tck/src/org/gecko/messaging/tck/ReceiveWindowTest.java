@@ -25,6 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import org.gecko.messaging.api.Message;
+import org.gecko.messaging.api.MessageContextBuilder;
 import org.gecko.messaging.api.dto.SubscriptionDTO;
 import org.gecko.messaging.api.runtime.MessageServiceRuntime;
 import org.junit.jupiter.api.AfterEach;
@@ -70,12 +71,27 @@ public class ReceiveWindowTest extends AbstractMessagingTest {
 
 	@Test
 	void aStalledSubscriberWithASmallBufferBlocksNoDelivery() throws Exception {
+		stalled(-1);
+	}
+
+	/** At most once is no way around the window: the broker must not send what nobody takes. */
+	@Test
+	void aStalledSubscriberAtMostOnceBlocksNoDelivery() throws Exception {
+		assumeTrue(tck.has(FEATURE_QOS));
+		stalled(QOS_AT_MOST_ONCE);
+	}
+
+	private void stalled(int qos) throws Exception {
 		MessageServiceRuntime runtime = tck.service(MessageServiceRuntime.class);
 		String stalledChannel = tck.channel("window", "stalled");
 		String otherChannel = tck.channel("window", "other");
 		CountDownLatch release = new CountDownLatch(1);
-		PushStream<Message> stalled = track(subscription.subscribe(builder().channel(stalledChannel)
-				.extensionEntry(EXTENSION_BUFFER_SIZE, 3).extensionEntry(EXTENSION_QUEUE_POLICY, "block").buildContext()));
+		MessageContextBuilder b = builder().channel(stalledChannel).extensionEntry(EXTENSION_BUFFER_SIZE, 3)
+				.extensionEntry(EXTENSION_QUEUE_POLICY, "block");
+		if (qos >= 0) {
+			b.extensionEntry(EXTENSION_QOS, qos);
+		}
+		PushStream<Message> stalled = track(subscription.subscribe(b.buildContext()));
 		List<Message> taken = new CopyOnWriteArrayList<>();
 		stalled.forEach(m -> {
 			try {

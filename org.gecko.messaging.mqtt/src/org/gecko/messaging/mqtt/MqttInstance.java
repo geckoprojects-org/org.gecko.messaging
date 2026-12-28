@@ -49,6 +49,7 @@ import org.gecko.messaging.core.AbstractMessagingInstance;
 import org.gecko.messaging.core.Acknowledger;
 import org.gecko.messaging.core.Extensions;
 import org.gecko.messaging.core.MessagingConfiguration;
+import org.gecko.messaging.core.SharedArrivals;
 import org.gecko.messaging.core.SimpleMessageContext;
 import org.gecko.messaging.core.SimpleMessageContextBuilder;
 import org.gecko.messaging.core.SubscriptionGroup;
@@ -124,6 +125,8 @@ public final class MqttInstance extends AbstractMessagingInstance {
 	private volatile MqttAsyncClient client;
 	/** Broker subscriptions by topic filter, with the local subscriptions they feed. */
 	private final Map<String, SubscriptionGroup> filters = new ConcurrentHashMap<>();
+	/** Subscriptions can overlap: a message several of them receive is acknowledged once. */
+	private final SharedArrivals arrivals = new SharedArrivals();
 	/**
 	 * Queues this instance has just left, by topic filter: the broker may have sent messages for
 	 * them before it learned of the UNSUBSCRIBE, and those go back to the queue. The value is the
@@ -199,6 +202,7 @@ public final class MqttInstance extends AbstractMessagingInstance {
 		client = c;
 		filters.clear();
 		leaving.clear();
+		arrivals.clear();
 		IMqttToken token = c.connect(options);
 		token.waitForCompletion(timeoutMillis);
 		if (!c.isConnected()) {
@@ -415,6 +419,7 @@ public final class MqttInstance extends AbstractMessagingInstance {
 		}
 		String plain = handle.channel();
 		IMqttMessageListener listener = (topic, message) -> {
+			arrived(message);
 			if (!topic.equals(plain) && !MqttTopicValidator.isMatched(plain, topic)) {
 				// the client picks the listener by subscription identifier, and a message kept in a
 				// resumed session carries that of the connection before, which now is another filter's
@@ -645,8 +650,15 @@ public final class MqttInstance extends AbstractMessagingInstance {
 	}
 
 
+	/** A subscription listener was called with a message. */
+	private void arrived(MqttMessage message) {
+		if (message.getQos() > 0) {
+			arrivals.arrived(message);
+		}
+	}
+
 	private void complete(MqttAsyncClient c, MqttMessage message) {
-		if (message.getQos() == 0) {
+		if (message.getQos() == 0 || !arrivals.settles(message)) {
 			return;
 		}
 		try {

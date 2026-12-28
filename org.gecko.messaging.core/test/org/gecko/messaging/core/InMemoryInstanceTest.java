@@ -247,10 +247,10 @@ class InMemoryInstanceTest {
 
 	@Test
 	void stableAfterDecidesWhenTheBackoffStartsOver() throws Exception {
-		// a connection that drops at once keeps backing off: three drops of a just-made connection give up
+		// a connection that drops at once keeps backing off: the third drop of a just-made connection gives up
 		InMemoryInstance i = start(Map.of("reconnectMaxAttempts", 3, "reconnectDelay", 10L, "reconnectMaxDelay", 10L,
 				"reconnectStableAfter", 60_000L));
-		for (int n = 0; n < 3; n++) {
+		for (int n = 0; n < 2; n++) {
 			long before = i.getRuntimeDTO().reconnects;
 			i.broker().dropConnections();
 			await(() -> i.getRuntimeDTO().reconnects > before);
@@ -840,7 +840,8 @@ class InMemoryInstanceTest {
 		done.getValue();
 		assertThat(done.getFailure()).isNull();
 		assertThat(responses).containsExactlyElementsOf(IntStream.range(0, 200).mapToObj(String::valueOf).toList());
-		assertThat(i.getRuntimeDTO().replyStreams).isEmpty();
+		// the stream leaves the instance when it has closed, which its promise does not wait for
+		await(() -> i.getRuntimeDTO().replyStreams.length == 0);
 	}
 
 	@Test

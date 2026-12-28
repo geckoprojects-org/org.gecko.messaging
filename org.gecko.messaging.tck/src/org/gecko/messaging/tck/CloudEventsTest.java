@@ -109,9 +109,18 @@ public class CloudEventsTest extends AbstractMessagingTest {
 		MessageServiceRuntime runtime = tck.service(MessageServiceRuntime.class);
 		tck.await("subscribed", () -> Arrays.stream(runtime.getRuntimeDTO().subscriptions)
 				.anyMatch(d -> channel.equals(d.channel.name) && d.channel.connected));
-		plain.publish(builder().channel(channel).content(Tck.bytes("{\"temp\": 21}")).buildMessage()).getValue();
+		// the other instance is not the one the tests wait for: it may still be on its way back
+		// from a connection an earlier test cut
+		tck.await("the plain instance publishes", () -> {
+			try {
+				plain.publish(builder().channel(channel).content(Tck.bytes("{\"temp\": 21}")).buildMessage()).getValue();
+				return true;
+			} catch (Exception e) {
+				return false;
+			}
+		});
 		tck.await("dropped", () -> Arrays.stream(runtime.getRuntimeDTO().subscriptions)
-				.anyMatch(d -> channel.equals(d.channel.name) && d.droppedMessages == 1));
+				.anyMatch(d -> channel.equals(d.channel.name) && d.droppedMessages >= 1));
 		publisher.publish(text(channel, "event")).getValue();
 		tck.awaitSize(received, 1);
 		assertThat(received).extracting(Tck::text).as("only the CloudEvent").containsExactly("event");

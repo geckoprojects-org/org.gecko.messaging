@@ -201,6 +201,15 @@ final class SessionClient implements MessagingSession {
 						: new MessagingException("Messaging instance " + instance.getName() + " stopped: the session " + id + " ended"));
 			}
 		}, true);
+		try {
+			request(request, ctx);
+		} catch (RuntimeException e) {
+			// the control subscription is there already: it goes with the session that never began
+			end(e);
+		}
+	}
+
+	private void request(Message request, MessageContext ctx) {
 		MessageContextBuilder b = instance.newBuilder().withContext(ctx).correlationId(id).replyTo(replyChannel)
 				.header(HEADER_SESSION, "open").header(HEADER_SESSION_LEASE, lease)
 				// no grant yet; tells the responder that this end reads totals and keeps to its credit
@@ -213,9 +222,14 @@ final class SessionClient implements MessagingSession {
 		}
 		Long asked = Extensions.number(ctx.getExtensions().get(EXTENSION_REPLY_TIMEOUT));
 		long timeout = asked != null && asked > 0 ? asked : instance.getConfiguration().replyTimeout();
-		timer = instance.scheduler().schedule(
-				() -> end(new TimeoutException("The session " + id + " was not accepted within " + timeout + " ms")), timeout,
-				TimeUnit.MILLISECONDS);
+		synchronized (this) {
+			if (ended.get()) {
+				return;
+			}
+			timer = instance.scheduler().schedule(
+					() -> end(new TimeoutException("The session " + id + " was not accepted within " + timeout + " ms")), timeout,
+					TimeUnit.MILLISECONDS);
+		}
 		instance.publish(instance.newBuilder().content(request.payload()).buildMessage(), b.buildContext()).onFailure(this::end);
 	}
 
@@ -248,12 +262,18 @@ final class SessionClient implements MessagingSession {
 				lease = granted;
 			}
 			sendChannel = channel.toString();
-			ScheduledFuture<?> t = timer;
-			if (t != null) {
-				t.cancel(false);
-			}
 			long period = Math.max(1, lease / 3);
-			timer = instance.scheduler().scheduleWithFixedDelay(this::keep, period, period, TimeUnit.MILLISECONDS);
+			synchronized (this) {
+				if (ended.get()) {
+					// accepted too late: the end has cancelled the timer and would not cancel this one
+					return;
+				}
+				ScheduledFuture<?> t = timer;
+				if (t != null) {
+					t.cancel(false);
+				}
+				timer = instance.scheduler().scheduleWithFixedDelay(this::keep, period, period, TimeUnit.MILLISECONDS);
+			}
 			try {
 				opened.resolve(this);
 			} catch (IllegalStateException e) {
@@ -526,9 +546,12 @@ final class SessionClient implements MessagingSession {
 		if (!ended.compareAndSet(false, true)) {
 			return;
 		}
-		ScheduledFuture<?> t = timer;
-		if (t != null) {
-			t.cancel(false);
+		synchronized (this) {
+			// with the lock of those that set a timer: none is set after this
+			ScheduledFuture<?> t = timer;
+			if (t != null) {
+				t.cancel(false);
+			}
 		}
 		sendCredit.end();
 		sending.forEach((stream, cut) -> {

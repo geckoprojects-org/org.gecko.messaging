@@ -54,6 +54,10 @@ final class RouteSettings {
 			throw new IllegalArgumentException("A route needs an allow-list (" + FIELDS + ")");
 		}
 		this.fields = new Fields(list(props.get(FIELDS)), list(props.get(FIELDS_REQUIRED)), pairs(props.get(FIELDS_TYPES), ":"));
+		if (fields.isEmpty()) {
+			// an allow-list without an entry would pass every event on, emptied
+			throw new IllegalArgumentException("The allow-list of a route (" + FIELDS + ") names no field");
+		}
 		Object size = props.get(MAX_SIZE);
 		this.maxSize = size == null ? DEFAULT_MAX_SIZE : Long.parseLong(size.toString().trim());
 		if (maxSize <= 0) {

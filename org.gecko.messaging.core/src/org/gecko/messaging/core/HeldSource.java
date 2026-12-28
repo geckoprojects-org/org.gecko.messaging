@@ -15,6 +15,7 @@ package org.gecko.messaging.core;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.logging.Logger;
 
 import org.gecko.messaging.api.Message;
 import org.osgi.util.pushstream.PushEvent;
@@ -26,6 +27,8 @@ import org.osgi.util.pushstream.PushEventSource;
  * goes first), and hands it over on connect. One consumer.
  */
 final class HeldSource implements PushEventSource<Message> {
+
+	private static final Logger LOG = Logger.getLogger(HeldSource.class.getName());
 
 	private final int limit;
 	private final Deque<PushEvent<Message>> held = new ArrayDeque<>();
@@ -58,6 +61,7 @@ final class HeldSource implements PushEventSource<Message> {
 
 	private void push(PushEvent<Message> event) {
 		PushEventConsumer<? super Message> c;
+		boolean first = false;
 		synchronized (this) {
 			if (ended) {
 				return;
@@ -67,11 +71,17 @@ final class HeldSource implements PushEventSource<Message> {
 			if (c == null) {
 				if (!event.isTerminal() && held.size() >= limit) {
 					held.pollFirst();
-					dropped++;
+					first = dropped++ == 0;
 				}
 				held.addLast(event);
-				return;
 			}
+		}
+		if (first) {
+			// once per stream: the handler of a session that does not read loses what came first
+			LOG.warning(() -> "More than " + limit + " messages (bufferSize) arrived for a stream nobody reads yet: the oldest are dropped");
+		}
+		if (c == null) {
+			return;
 		}
 		deliver(c, event);
 	}

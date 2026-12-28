@@ -18,7 +18,9 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 import org.gecko.messaging.api.MessageContext;
 import org.gecko.messaging.api.MessagingConstants;
@@ -112,6 +114,40 @@ public final class MessagingConfiguration {
 		}
 		this.replyToAllowed = readAllowed("replyToAllowed");
 		this.sessionChannelAllowed = readAllowed("sessionChannelAllowed");
+		check();
+	}
+
+	/**
+	 * What the core reads later, while it works, is checked here: a value that is no number, or
+	 * one that cannot be meant, fails the activation and not the first request that needs it.
+	 */
+	private void check() {
+		long any = Long.MAX_VALUE;
+		number("connectTimeout", 10_000, 1, any);
+		number("replyTimeout", 30_000, 1, any);
+		number("bufferSize", 1024, 1, Integer.MAX_VALUE);
+		number("bufferBytes", 16L << 20, 1, any);
+		number("publishWindow", 100, 1, Integer.MAX_VALUE);
+		number("publishAwaitConnection", 0, 0, any);
+		number("publishAwaitMessages", 100, 1, Integer.MAX_VALUE);
+		number("publishAwaitBytes", 1L << 20, 1, any);
+		number("sessionLease", 10_000, 1, any);
+		number("minSessionLease", 1_000, 1, any);
+		number("maxSessionLease", 300_000, 1, any);
+		number("maxSessions", 16, 0, Integer.MAX_VALUE);
+		if (!virtualWorkers() && !string("workerThreads", "").isBlank()) {
+			number("workerThreads", 4, 1, Integer.MAX_VALUE);
+		}
+		for (String key : new String[] { "cloudEvents.acceptPlain", "streamPublishAwaitConnection" }) {
+			String v = string(key, null);
+			if (v != null && !"true".equalsIgnoreCase(v.trim()) && !"false".equalsIgnoreCase(v.trim())) {
+				throw new MessagingException("'" + key + "' must be true or false, not " + v);
+			}
+		}
+		String policy = string("queuePolicy", null);
+		if (policy != null && !List.of("BLOCK", "DISCARD_OLDEST", "FAIL").contains(policy.trim().toUpperCase(Locale.ROOT))) {
+			throw new MessagingException("'queuePolicy' must be BLOCK, DISCARD_OLDEST or FAIL, not " + policy);
+		}
 	}
 
 	/**
@@ -259,7 +295,8 @@ public final class MessagingConfiguration {
 
 	private List<String> readAllowed(String key) {
 		List<String> configured = prefixes(raw.get(key));
-		if (configured != null) {
+		// a value without an entry is no value: the default applies, it does not refuse everything
+		if (configured != null && !configured.isEmpty()) {
 			return configured;
 		}
 		// secure by default: generated reply channels only
@@ -291,11 +328,12 @@ public final class MessagingConfiguration {
 			// one String from a configuration file may list several prefixes
 			return Arrays.stream(s.split(",")).map(String::trim).filter(p -> !p.isEmpty()).toList();
 		}
+		// an empty entry would allow every channel, as every channel starts with it
 		if (v instanceof String[] a) {
-			return List.of(a);
+			return Arrays.stream(a).filter(Objects::nonNull).map(String::trim).filter(p -> !p.isEmpty()).toList();
 		}
 		if (v instanceof Collection<?> c) {
-			return c.stream().map(String::valueOf).toList();
+			return c.stream().filter(Objects::nonNull).map(String::valueOf).map(String::trim).filter(p -> !p.isEmpty()).toList();
 		}
 		return null;
 	}
@@ -330,7 +368,7 @@ public final class MessagingConfiguration {
 
 	/** @return {@code none}, {@code binary} or {@code structured} */
 	public String cloudEventsMode() {
-		return string("cloudEvents", CLOUD_EVENTS_NONE).toLowerCase();
+		return string("cloudEvents", CLOUD_EVENTS_NONE).toLowerCase(Locale.ROOT);
 	}
 
 	/** @return whether an instance with CloudEvents also delivers plain messages */
@@ -370,7 +408,7 @@ public final class MessagingConfiguration {
 	 * @return {@code BLOCK}, {@code DISCARD_OLDEST} or {@code FAIL}
 	 */
 	public String queuePolicy(String defaultPolicy) {
-		return string("queuePolicy", defaultPolicy).toUpperCase();
+		return string("queuePolicy", defaultPolicy).toUpperCase(Locale.ROOT);
 	}
 
 	/**

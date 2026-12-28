@@ -18,6 +18,7 @@ import static org.gecko.messaging.api.MessagingConstants.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
 
@@ -61,6 +62,31 @@ public class DeliveryOptionsTest extends AbstractMessagingTest {
 		assertThat(next.timeout(tck.timeout()).getFailure()).as("the publish after the refused one").isNull();
 		tck.awaitSize(received, refused ? 1 : 2);
 		tck.await("connected", () -> tck.service(MessageServiceRuntime.class).getConnectionState() == ConnectionState.CONNECTED);
+	}
+
+	/**
+	 * A publish the broker refuses for its destination, such as an exchange that does not exist,
+	 * is the failure of that publish: those in flight beside it are confirmed.
+	 */
+	@Test
+	void aPublishToADestinationThatDoesNotExistLeavesThoseInFlightAlone() throws Exception {
+		assumeTrue(tck.has(FEATURE_QOS) && tck.has(FEATURE_CHANNEL_EXTENSION));
+		String channel = tck.channel("beside");
+		MessageContext confirmed = builder().channel(channel).extensionEntry(EXTENSION_QOS, QOS_AT_LEAST_ONCE).buildContext();
+		List<Message> received = collect(confirmed);
+		List<Promise<Void>> sent = new ArrayList<>();
+		for (int i = 0; i < 60; i++) {
+			if (i == 30) {
+				// may fail or, where every channel exists on use, arrive nowhere
+				publisher.publish(builder().content(Tck.bytes("odd")).buildMessage(), builder()
+						.channel(tck.channel("no-such-exchange"), "key").extensionEntry(EXTENSION_QOS, QOS_AT_LEAST_ONCE).buildContext());
+			}
+			sent.add(publisher.publish(builder().content(Tck.bytes(Integer.toString(i))).buildMessage(), confirmed));
+		}
+		for (Promise<Void> p : sent) {
+			assertThat(p.timeout(tck.timeout()).getFailure()).as("a publish beside the refused one").isNull();
+		}
+		tck.awaitSize(received, 60);
 	}
 
 	/** A message for a queue that does not exist reaches nobody: its publish is not a success. */
