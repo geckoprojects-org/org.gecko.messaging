@@ -58,7 +58,8 @@ final class ByHandInstance extends AbstractMessagingInstance {
 			List<Deferred<Void>> unconfirmed) {
 		super("memory", new MessagingConfiguration(properties(config)),
 				List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_ORDERED, FEATURE_HEADERS, FEATURE_ACKNOWLEDGE, FEATURE_REPLY_TO, FEATURE_REPLY_TO_MANY,
-						FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_GENERATE_CORRELATION_ID, FEATURE_GENERATE_REPLY_CHANNEL));
+						FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_GENERATE_CORRELATION_ID, FEATURE_GENERATE_REPLY_CHANNEL,
+						FEATURE_POINT_TO_POINT));
 		this.subscriptions = subscriptions;
 		this.published = published;
 		this.unconfirmed = unconfirmed;

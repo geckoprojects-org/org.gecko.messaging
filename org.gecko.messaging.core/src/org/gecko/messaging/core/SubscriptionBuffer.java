@@ -15,6 +15,7 @@ package org.gecko.messaging.core;
 
 import static org.gecko.messaging.api.MessagingConstants.*;
 
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
@@ -288,6 +289,33 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 					messages--;
 					bytes -= bytes(event.getData());
 					abandon(event.getData());
+				}
+			}
+		}
+		room.signal();
+	}
+
+	/**
+	 * The queue subscription of the buffer ended, and the messages the stream has not taken were
+	 * handed back to the broker: they leave the buffer. Messages without acknowledgement stay,
+	 * nobody else gets them.
+	 */
+	void dropHandedBack() {
+		BlockingQueue<PushEvent<? extends Message>> q = queue;
+		if (q == null) {
+			return;
+		}
+		synchronized (this) {
+			for (Iterator<PushEvent<? extends Message>> it = q.iterator(); it.hasNext();) {
+				PushEvent<? extends Message> event = it.next();
+				if (event.getType() != EventType.DATA || AcknowledgeSupport.of(event.getData()) == null) {
+					continue;
+				}
+				it.remove();
+				messages--;
+				bytes -= bytes(event.getData());
+				if (groupHeader != null && startsGroup(event.getData())) {
+					groupStarts--;
 				}
 			}
 		}

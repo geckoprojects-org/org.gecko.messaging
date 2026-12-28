@@ -1720,6 +1720,12 @@ public abstract class AbstractMessagingInstance {
 		for (AcknowledgeSupport open : new ArrayList<>(h.openAcknowledgements)) {
 			open.abandoned();
 		}
+		SubscriptionBuffer buffer = h.sink().buffer();
+		if (buffer != null && h.isQueue()) {
+			// what the application never saw went back to the queue just now, for another
+			// receiver: delivered here as well it would be processed twice
+			buffer.dropHandedBack();
+		}
 		h.sink().closed(failure);
 	}
 
