@@ -144,7 +144,7 @@ public abstract class AbstractMessagingInstance {
 	/** Single publishes waiting for the connection, {@code publishAwaitConnection}. */
 	private final PublishWait publishWait;
 	/** Stream publishes waiting for the connection wait on it, {@code streamPublishAwaitConnection}. */
-	private final Object connectedSignal = new Object();
+	private final Signal connectedSignal = new Signal();
 	private final CloudEventBinding.Wire wire = this::publishOnWire;
 
 	private final ReconnectBackoff backoff;
@@ -965,9 +965,7 @@ public abstract class AbstractMessagingInstance {
 
 	/** Wakes the stream publishes waiting for the connection. */
 	private void signalConnected() {
-		synchronized (connectedSignal) {
-			connectedSignal.notifyAll();
-		}
+		connectedSignal.signal();
 	}
 
 	/**
@@ -977,14 +975,15 @@ public abstract class AbstractMessagingInstance {
 	 * @throws InterruptedException if interrupted
 	 */
 	boolean awaitConnected() throws InterruptedException {
-		synchronized (connectedSignal) {
-			while (!ready) {
-				if (state == ConnectionState.CLOSED || isStopped()) {
-					return false;
-				}
-				connectedSignal.wait(100);
+		while (true) {
+			long seen = connectedSignal.seen();
+			if (ready) {
+				return true;
 			}
-			return true;
+			if (state == ConnectionState.CLOSED || isStopped()) {
+				return false;
+			}
+			connectedSignal.await(seen, 100);
 		}
 	}
 
@@ -1322,10 +1321,9 @@ public abstract class AbstractMessagingInstance {
 					if (System.nanoTime() - deadline >= 0) {
 						return NOT_CONNECTED;
 					}
-					synchronized (connectedSignal) {
-						if (!ready && !isStopped()) {
-							connectedSignal.wait(100);
-						}
+					long seen = connectedSignal.seen();
+					if (!ready && !isStopped()) {
+						connectedSignal.await(seen, 100);
 					}
 					continue;
 				}
