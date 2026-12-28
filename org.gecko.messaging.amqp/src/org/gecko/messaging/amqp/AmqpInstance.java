@@ -615,6 +615,14 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 
 		private final SubscriptionHandle handle;
 		private final boolean manual;
+		/**
+		 * One acknowledgement of the channel at a time. A lock, not a monitor: with virtual
+		 * workers a thread that waits inside a monitor for the writer of the connection holds
+		 * its carrier, and when all carriers are held so, the writer itself, a virtual thread
+		 * that waits for the socket, never runs again: the connection stands still and ends by
+		 * its heartbeat.
+		 */
+		private final ReentrantLock settling = new ReentrantLock();
 
 		Consumer(Channel channel, SubscriptionHandle handle, boolean manual) {
 			super(channel);
@@ -655,8 +663,11 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		private void ack(long tag) {
 			Channel ch = getChannel();
 			try {
-				synchronized (ch) {
+				settling.lock();
+				try {
 					ch.basicAck(tag, false);
+				} finally {
+					settling.unlock();
 				}
 			} catch (IOException | RuntimeException e) {
 				LOG.log(Level.FINE, "AMQP acknowledgement failed", e);
@@ -666,8 +677,11 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		private void nack(long tag, boolean requeue) {
 			Channel ch = getChannel();
 			try {
-				synchronized (ch) {
+				settling.lock();
+				try {
 					ch.basicNack(tag, false, requeue);
+				} finally {
+					settling.unlock();
 				}
 			} catch (IOException | RuntimeException e) {
 				LOG.log(Level.FINE, "AMQP reject failed", e);
