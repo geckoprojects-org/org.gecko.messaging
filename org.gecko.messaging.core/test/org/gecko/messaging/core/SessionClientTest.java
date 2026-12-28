@@ -85,6 +85,17 @@ class SessionClientTest {
 	}
 
 	@Test
+	void aSessionThatCannotBeRequestedLeavesNoSubscription() throws Exception {
+		int before = subscriptions.size();
+		Promise<MessagingSession> opened = SessionClient.open(instance, instance.newBuilder().channel("s").buildMessage(),
+				instance.newBuilder().channel("s").extensionEntry(EXTENSION_REPLY_TIMEOUT, "30s").buildContext());
+		assertThat(opened.getFailure()).isNotNull();
+		// the control subscription was made before the request failed
+		assertThat(subscriptions).hasSize(before + 1);
+		await(() -> subscriptions.get(before).isClosed());
+	}
+
+	@Test
 	void aCloseThatOvertakesTheLastValuesWaitsForThem() throws Exception {
 		receive(0);
 		value("v0");
