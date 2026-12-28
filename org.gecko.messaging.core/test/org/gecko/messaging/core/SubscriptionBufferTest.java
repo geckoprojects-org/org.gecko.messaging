@@ -171,6 +171,35 @@ class SubscriptionBufferTest {
 		assertThat(buffer.buffered()).isEqualTo(1);
 	}
 
+	/**
+	 * On a monitor each waiting virtual thread kept its carrier, and the scheduler replaces 256 of
+	 * them at most: beyond that no virtual thread of the JVM ran anymore.
+	 */
+	@Test
+	@Timeout(60)
+	void virtualThreadsWaitingForRoomLeaveTheOthersRunning() throws Exception {
+		List<SubscriptionBuffer> buffers = new ArrayList<>();
+		List<Thread> waiting = new ArrayList<>();
+		for (int i = 0; i < 300; i++) {
+			SubscriptionBuffer buffer = buffer("BLOCK", 1, 0);
+			BlockingQueue<PushEvent<? extends Message>> queue = buffer.newQueue();
+			buffer.doOffer(queue, PushEvent.data(bytes(1)));
+			buffers.add(buffer);
+			waiting.add(Thread.ofVirtual().start(() -> offer(buffer, queue, bytes(1))));
+		}
+		Thread.sleep(1000);
+		CompletableFuture<Void> other = new CompletableFuture<>();
+		Thread.ofVirtual().start(() -> other.complete(null));
+		try {
+			other.get(5, TimeUnit.SECONDS);
+		} finally {
+			buffers.forEach(SubscriptionBuffer::release);
+			for (Thread t : waiting) {
+				t.join(5000);
+			}
+		}
+	}
+
 	private static void offer(SubscriptionBuffer buffer, BlockingQueue<PushEvent<? extends Message>> queue, Message message) {
 		try {
 			buffer.doOffer(queue, PushEvent.data(message));

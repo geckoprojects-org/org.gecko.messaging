@@ -61,6 +61,8 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 	private long bytes;
 	/** Guarded by this. */
 	private long blockedNanos;
+	/** Room was made, or the buffer ended or was released. */
+	private final Signal room = new Signal();
 	/** The messages the buffer dropped. Guarded by this. */
 	private long dropped;
 	/** The stream is closed: nothing takes from the queue any more. Guarded by this. */
@@ -153,68 +155,74 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 				// by an application that does not take its messages. What is buffered stays for
 				// the stream; a delivery waiting for room returns.
 				ended = true;
-				notifyAll();
+				room.signal();
 				// a second end finds the place taken and is of no use
 				queue.offer(event);
 			}
 			return;
 		}
 		long n = bytes(event.getData());
-		synchronized (this) {
-			if (released || ended) {
-				abandon(event.getData());
-				return;
-			}
-			if (groupHeader != null) {
-				if (startsGroup(event)) {
-					skipping = false;
-				} else if (skipping) {
-					dropped(event.getData());
+		boolean first = true;
+		long waited = 0;
+		while (true) {
+			long seen = room.seen();
+			long wait = 0;
+			synchronized (this) {
+				blockedNanos += waited;
+				if (released || ended) {
+					abandon(event.getData());
 					return;
 				}
-			}
-			while (!fits(n) || !queue.offer(event)) {
-				switch (policy) {
-					case FAIL:
-						throw new MessagingException("The buffer of the subscription is full (" + messages + " messages, " + bytes
-								+ " bytes)");
-					case DISCARD_OLDEST:
-						if (!discardOldest(queue)) {
-							// nothing to discard: the stream took the message that counts but
-							// has not said so yet, and needs this lock to say it
-							wait(10);
-							if (released || ended) {
-								abandon(event.getData());
+				if (first && groupHeader != null) {
+					if (startsGroup(event)) {
+						skipping = false;
+					} else if (skipping) {
+						dropped(event.getData());
+						return;
+					}
+				}
+				first = false;
+				full: while (!fits(n) || !queue.offer(event)) {
+					switch (policy) {
+						case FAIL:
+							throw new MessagingException("The buffer of the subscription is full (" + messages + " messages, " + bytes
+									+ " bytes)");
+						case DISCARD_OLDEST:
+							if (!discardOldest(queue)) {
+								// nothing to discard: the stream took the message that counts but
+								// has not said so yet, and needs this lock to say it
+								wait = 10;
+								break full;
+							}
+							if (groupHeader != null && groupStarts == 0 && !startsGroup(event)) {
+								// no start of a group is left behind what was discarded, so it was
+								// of the group of this message: the message and the rest of its
+								// group are of no use. An empty queue does not tell: the stream may
+								// hold the start of the group, taken from the queue and not yet
+								// reported
+								skipping = true;
+								dropped(event.getData());
 								return;
 							}
 							break;
-						}
-						if (groupHeader != null && groupStarts == 0 && !startsGroup(event)) {
-							// no start of a group is left behind what was discarded, so it was
-							// of the group of this message: the message and the rest of its
-							// group are of no use. An empty queue does not tell: the stream may
-							// hold the start of the group, taken from the queue and not yet
-							// reported
-							skipping = true;
-							dropped(event.getData());
-							return;
-						}
-						break;
-					default:
-						long start = System.nanoTime();
-						wait(100);
-						blockedNanos += System.nanoTime() - start;
-						if (released || ended) {
-							abandon(event.getData());
-							return;
-						}
+						default:
+							wait = 100;
+							break full;
+					}
+				}
+				if (wait == 0) {
+					messages++;
+					bytes += n;
+					if (groupHeader != null && startsGroup(event.getData())) {
+						groupStarts++;
+					}
+					return;
 				}
 			}
-			messages++;
-			bytes += n;
-			if (groupHeader != null && startsGroup(event.getData())) {
-				groupStarts++;
-			}
+			// for room, not on the monitor: a virtual thread would keep its carrier while it waits
+			long start = System.nanoTime();
+			room.await(seen, wait);
+			waited = policy == Policy.BLOCK ? System.nanoTime() - start : 0;
 		}
 	}
 
@@ -274,7 +282,7 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 				return;
 			}
 			released = true;
-			notifyAll();
+			room.signal();
 			if (q == null) {
 				return;
 			}
@@ -345,7 +353,7 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 		synchronized (this) {
 			messages--;
 			bytes -= bytes(message);
-			notifyAll();
+			room.signal();
 			if (groupHeader != null && startsGroup(message)) {
 				groupStarts--;
 				gap = false;
