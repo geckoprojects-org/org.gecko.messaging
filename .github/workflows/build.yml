@@ -53,9 +53,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
 
-      # `build` covers compile, bnd bundle assembly and plain JUnit tests; no broker is needed.
+      # `build` covers compile, bnd bundle assembly and plain JUnit tests. It would also run
+      # testOSGi, which is the matter of the tck jobs and needs the brokers.
       - name: Build and run the JUnit tests
-        run: ./gradlew build --no-daemon --stacktrace
+        run: ./gradlew build -x testOSGi --no-daemon --stacktrace
 
       # renders the JUnit XML as a check run with annotations and a job summary
       - name: Unit test report
