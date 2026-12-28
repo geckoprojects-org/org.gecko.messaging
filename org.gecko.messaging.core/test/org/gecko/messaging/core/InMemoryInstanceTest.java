@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -307,6 +308,61 @@ class InMemoryInstanceTest {
 			assertThat(limited.publish(plain("c", "plain"), null).getFailure()).isNull();
 		} finally {
 			limited.stop();
+		}
+	}
+
+	/**
+	 * A stream of responses and a session are their order. A protocol that keeps none does not
+	 * offer them, whatever else it has, and the use is refused at once.
+	 */
+	@Test
+	void withoutTheOrderOfTheProtocolNeitherStreamsOfResponsesNorSessionsAreOffered() {
+		List<String> all = new ArrayList<>(InMemoryInstance.FEATURES);
+		assertThat(features(all)).contains(FEATURE_ORDERED, FEATURE_REPLY_TO_MANY, FEATURE_REPLY_TO_SESSION);
+		all.remove(FEATURE_ORDERED);
+		assertThat(features(all)).contains(FEATURE_REPLY_TO, FEATURE_REPLY_TO_SUBSCRIPTION).doesNotContain(FEATURE_ORDERED,
+				FEATURE_REPLY_TO_MANY, FEATURE_REPLY_TO_SESSION);
+	}
+
+	private Set<String> features(List<String> announced) {
+		Map<String, Object> props = new HashMap<>();
+		props.put(MESSAGING_NAME_PROPERTY, "features");
+		props.put("uri", "memory://" + broker);
+		AbstractMessagingInstance bare = new AbstractMessagingInstance("memory", new MessagingConfiguration(props), announced) {
+			@Override
+			protected boolean doConnect(long timeoutMillis) {
+				return false;
+			}
+
+			@Override
+			protected boolean isLinkUp() {
+				return false;
+			}
+
+			@Override
+			protected void doDisconnect() {
+				// never connected
+			}
+
+			@Override
+			protected Promise<Void> doPublish(SimpleMessageContext context, ByteBuffer payload) {
+				return null;
+			}
+
+			@Override
+			protected void doSubscribe(SubscriptionHandle handle) {
+				// never connected
+			}
+
+			@Override
+			protected void doUnsubscribe(SubscriptionHandle handle) {
+				// never connected
+			}
+		};
+		try {
+			return bare.getFeatures().asSet();
+		} finally {
+			bare.stop();
 		}
 	}
 

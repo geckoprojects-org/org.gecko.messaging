@@ -9,11 +9,15 @@
 	"org.gecko.messaging.memory~tckce": {
 		"osgi.messaging.name": "tck-cloudevents",
 		"uri": "memory://tck-cloudevents",
+		"reconnectDelay:Long": 50,
+		"reconnectMaxDelay:Long": 200,
 		"cloudEvents": "structured"
 	},
 	"org.gecko.messaging.memory~tckcebin": {
 		"osgi.messaging.name": "tck-ce-binary",
 		"uri": "memory://tck-ce-binary",
+		"reconnectDelay:Long": 50,
+		"reconnectMaxDelay:Long": 200,
 		"cloudEvents": "binary"
 	},
 	"org.gecko.messaging.memory~tckload": {

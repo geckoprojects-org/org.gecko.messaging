@@ -99,15 +99,21 @@ public final class SseInstance extends AbstractMessagingInstance {
 	}
 
 	void add(SseClient client) {
-		clients.computeIfAbsent(client.channel, c -> ConcurrentHashMap.newKeySet()).add(client);
+		// inside the compute: a set emptied and unmapped by a remove is never added to
+		clients.compute(client.channel, (c, set) -> {
+			Set<SseClient> s = set == null ? ConcurrentHashMap.newKeySet() : set;
+			s.add(client);
+			return s;
+		});
 	}
 
 	void remove(SseClient client) {
-		Set<SseClient> set = clients.get(client.channel);
-		if (set != null && set.remove(client)) {
-			open.decrementAndGet();
-			clients.computeIfPresent(client.channel, (c, s) -> s.isEmpty() ? null : s);
-		}
+		clients.computeIfPresent(client.channel, (c, set) -> {
+			if (set.remove(client)) {
+				open.decrementAndGet();
+			}
+			return set.isEmpty() ? null : set;
+		});
 	}
 
 	int maxQueuedFrames() {

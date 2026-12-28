@@ -41,6 +41,14 @@ public final class SubscriptionGroup {
 		/** Publishes or puts back a rejected message for another receiver. */
 		void requeue();
 
+		/**
+		 * Gives a queue message no local subscription saw back for another receiver. Unlike
+		 * {@link #requeue()} it does not count as a re-queue and never drops the message.
+		 */
+		default void handBack() {
+			requeue();
+		}
+
 	}
 
 	private final boolean queue;
@@ -110,6 +118,10 @@ public final class SubscriptionGroup {
 			targets = List.of(targets.get(Math.floorMod(turn.getAndIncrement(), targets.size())));
 		}
 		if (targets.isEmpty()) {
+			if (queue) {
+				// sent before the broker learned that the last subscription ended
+				broker.handBack();
+			}
 			broker.complete();
 			return;
 		}
@@ -135,6 +147,12 @@ public final class SubscriptionGroup {
 					if (requeue) {
 						broker.requeue();
 					}
+					done.run();
+				}
+
+				@Override
+				public void handBack() {
+					broker.handBack();
 					done.run();
 				}
 			});

@@ -13,14 +13,40 @@
  */
 package org.gecko.messaging.websocket;
 
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.gecko.messaging.api.MessagingConstants.MESSAGING_NAME_PROPERTY;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
+import org.gecko.messaging.api.Message;
 import org.gecko.messaging.api.MessagingException;
 import org.gecko.messaging.api.runtime.ConnectionState;
 import org.gecko.messaging.core.MessagingConfiguration;
@@ -28,6 +54,7 @@ import org.gecko.messaging.websocket.hub.WebSocketHub;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.osgi.util.pushstream.PushStream;
 
 /** Bounds of the WebSocket instance against a hub in the test. */
 class WebSocketInstanceTest {
@@ -37,8 +64,7 @@ class WebSocketInstanceTest {
 	private final WebSocketHub hub = new WebSocketHub();
 	private WebSocketInstance instance;
 
-	@BeforeEach
-	void start() throws Exception {
+	private void startHub() throws Exception {
 		Method activate = WebSocketHub.class.getDeclaredMethod("activate", WebSocketHub.Config.class);
 		activate.setAccessible(true);
 		activate.invoke(hub, new WebSocketHub.Config() {
@@ -87,22 +113,39 @@ class WebSocketInstanceTest {
 				return new String[0];
 			}
 		});
-		instance = new WebSocketInstance(new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "ws",
-				"uri", "ws://localhost:" + PORT + "/m", "maxPublishSessions", 3L, "connectTimeout", 3000L)));
-		instance.startStandalone();
+	}
+
+	private void stopHub() throws Exception {
+		Method deactivate = WebSocketHub.class.getDeclaredMethod("deactivate");
+		deactivate.setAccessible(true);
+		deactivate.invoke(hub);
+	}
+
+	private static WebSocketInstance instance(String uri, long connectTimeout) {
+		return new WebSocketInstance(new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "ws", "uri", uri,
+				"maxPublishSessions", 3L, "connectTimeout", connectTimeout, "reconnectDelay", 50L, "reconnectMaxDelay", 200L)));
+	}
+
+	private static void awaitConnected(WebSocketInstance i) throws InterruptedException {
 		long end = System.currentTimeMillis() + 5000;
-		while (instance.getConnectionState() != ConnectionState.CONNECTED && System.currentTimeMillis() < end) {
+		while (i.getConnectionState() != ConnectionState.CONNECTED && System.currentTimeMillis() < end) {
 			Thread.sleep(20);
 		}
-		assertThat(instance.getConnectionState()).isEqualTo(ConnectionState.CONNECTED);
+		assertThat(i.getConnectionState()).isEqualTo(ConnectionState.CONNECTED);
+	}
+
+	@BeforeEach
+	void start() throws Exception {
+		startHub();
+		instance = instance("ws://localhost:" + PORT + "/m", 3000);
+		instance.startStandalone();
+		awaitConnected(instance);
 	}
 
 	@AfterEach
 	void stop() throws Exception {
 		instance.stop();
-		Method deactivate = WebSocketHub.class.getDeclaredMethod("deactivate");
-		deactivate.setAccessible(true);
-		deactivate.invoke(hub);
+		stopHub();
 	}
 
 	@Test
@@ -122,6 +165,189 @@ class WebSocketInstanceTest {
 					.getFailure();
 			assertThat(failure).as(channel).isInstanceOf(MessagingException.class);
 		}
+	}
+
+	@Test
+	void subscriptionsClosedWhileNotConnectedLeaveNothingBehind() throws Exception {
+		List<PushStream<Message>> streams = new ArrayList<>();
+		for (int i = 0; i < 10; i++) {
+			PushStream<Message> stream = instance.subscribe("gone/" + i);
+			stream.forEach(m -> { });
+			streams.add(stream);
+		}
+		assertThat(instance.subscribedChannels()).isEqualTo(10);
+		stopHub();
+		long end = System.currentTimeMillis() + 5000;
+		while (instance.getConnectionState() == ConnectionState.CONNECTED && System.currentTimeMillis() < end) {
+			Thread.sleep(20);
+		}
+		assertThat(instance.getConnectionState()).isNotEqualTo(ConnectionState.CONNECTED);
+		for (PushStream<Message> stream : streams) {
+			stream.close();
+		}
+		startHub();
+		awaitConnected(instance);
+		assertThat(instance.subscribedChannels()).isZero();
+		// and their channels count as published to only
+		for (int i = 0; i < 10; i++) {
+			instance.publish(message("gone/" + i), null).getValue();
+		}
+		assertThat(instance.channelSessions()).isLessThanOrEqualTo(3);
+	}
+
+	@Test
+	void aSubscriptionMadeWhileTheLastOtherOfItsChannelClosesReceives() throws Exception {
+		ExecutorService other = Executors.newSingleThreadExecutor();
+		try {
+			for (int round = 0; round < 300; round++) {
+				PushStream<Message> first = instance.subscribe("turn");
+				first.forEach(m -> { });
+				Future<?> closing = other.submit(first::close);
+				CountDownLatch arrived = new CountDownLatch(1);
+				PushStream<Message> second = instance.subscribe("turn");
+				second.forEach(m -> arrived.countDown());
+				closing.get(5, TimeUnit.SECONDS);
+				// the subscription is made when the stream is consumed; a publish follows it
+				long end = System.currentTimeMillis() + 3000;
+				while (arrived.getCount() > 0 && System.currentTimeMillis() < end) {
+					instance.publish(message("turn"), null).getValue();
+					arrived.await(100, TimeUnit.MILLISECONDS);
+				}
+				assertThat(arrived.getCount()).as("round %d", round).isZero();
+				second.close();
+			}
+		} finally {
+			other.shutdownNow();
+		}
+	}
+
+	@Test
+	void aSessionThatOpensAfterItsConnectTimedOutIsClosed() throws Exception {
+		instance.stop();
+		AtomicReference<String> second = new AtomicReference<>();
+		CountDownLatch done = new CountDownLatch(1);
+		try (ServerSocket server = new ServerSocket(0)) {
+			Thread acceptor = new Thread(() -> {
+				try {
+					Socket control = server.accept();
+					upgrade(control);
+					Socket late = server.accept();
+					late.setSoTimeout(5000);
+					Thread.sleep(1500); // beyond the connectTimeout of the instance
+					try {
+						upgrade(late);
+						int first = late.getInputStream().read();
+						second.set(first == -1 ? "closed" : first == 0x88 ? "close frame" : "frame " + first);
+					} catch (SocketTimeoutException e) {
+						second.set("left open");
+					} catch (IOException e) {
+						second.set("closed");
+					}
+					done.countDown();
+				} catch (Exception e) {
+					second.set(e.toString());
+					done.countDown();
+				}
+			}, "late-hub");
+			acceptor.setDaemon(true);
+			acceptor.start();
+			instance = instance("ws://localhost:" + server.getLocalPort() + "/m", 500);
+			instance.startStandalone();
+			awaitConnected(instance);
+			assertThat(instance.publish(message("late"), null).getFailure()).isNotNull();
+			assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
+			assertThat(second.get()).isIn("closed", "close frame");
+		}
+	}
+
+	/** Answers the upgrade request of a WebSocket client on a plain socket. */
+	private static void upgrade(Socket socket) throws Exception {
+		BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), ISO_8859_1));
+		String key = null;
+		for (String line = in.readLine(); line != null && !line.isEmpty(); line = in.readLine()) {
+			if (line.toLowerCase(Locale.ROOT).startsWith("sec-websocket-key:")) {
+				key = line.substring(line.indexOf(':') + 1).trim();
+			}
+		}
+		String accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1")
+				.digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(ISO_8859_1)));
+		OutputStream out = socket.getOutputStream();
+		out.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
+				+ accept + "\r\n\r\n").getBytes(ISO_8859_1));
+		out.flush();
+	}
+
+	@Test
+	void noClientIsMadeAfterTheStop() throws Exception {
+		instance.stop();
+		assertThatThrownBy(() -> instance.client()).isInstanceOf(MessagingException.class);
+		assertThat(Thread.getAllStackTraces().keySet()).noneMatch(t -> t.getName().startsWith("msg-ws-ws") && t.isAlive()
+				&& t.getState() != Thread.State.TERMINATED && lingers(t));
+	}
+
+	private static boolean lingers(Thread t) {
+		try {
+			t.join(2000);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
+		return t.isAlive();
+	}
+
+	@Test
+	void theCredentialsOfTheUriAreNamedNowhere() throws Exception {
+		instance.stop();
+		List<String> said = new CopyOnWriteArrayList<>();
+		Handler handler = new Handler() {
+			@Override
+			public void publish(LogRecord record) {
+				said.add(String.valueOf(record.getMessage()));
+				for (Throwable t = record.getThrown(); t != null; t = t.getCause()) {
+					said.add(t.toString());
+				}
+			}
+
+			@Override
+			public void flush() {
+				// nothing buffered
+			}
+
+			@Override
+			public void close() {
+				// nothing held
+			}
+		};
+		handler.setLevel(Level.ALL);
+		Logger logger = Logger.getLogger("org.gecko.messaging");
+		Level before = logger.getLevel();
+		logger.setLevel(Level.ALL);
+		logger.addHandler(handler);
+		try {
+			instance = instance("ws://user:secret@localhost:" + PORT + "/m", 3000);
+			instance.addConnectionListener(e -> {
+				for (Throwable t = e.cause(); t != null; t = t.getCause()) {
+					said.add(t.toString());
+				}
+			});
+			instance.startStandalone();
+			awaitConnected(instance);
+			stopHub();
+			long end = System.currentTimeMillis() + 5000;
+			while (instance.getConnectionState() == ConnectionState.CONNECTED && System.currentTimeMillis() < end) {
+				Thread.sleep(20);
+			}
+			Thread.sleep(500); // some attempts against the closed port
+			startHub();
+			awaitConnected(instance);
+		} finally {
+			logger.removeHandler(handler);
+			logger.setLevel(before);
+		}
+		assertThat(said).isNotEmpty().noneMatch(line -> line.contains("secret"));
+	}
+
+	private Message message(String channel) {
+		return instance.newBuilder().channel(channel).content(ByteBuffer.wrap(new byte[] { 1 })).buildMessage();
 	}
 
 }

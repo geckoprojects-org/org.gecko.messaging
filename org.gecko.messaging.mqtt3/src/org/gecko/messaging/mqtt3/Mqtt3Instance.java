@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -34,6 +35,7 @@ import org.eclipse.paho.client.mqttv3.MqttCallback;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.MqttException;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
+import org.eclipse.paho.client.mqttv3.MqttTopic;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import org.gecko.messaging.api.MessageContext;
 import org.gecko.messaging.api.MessagingException;
@@ -79,7 +81,7 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 	/** The protocol name. */
 	public static final String PROTOCOL = "mqtt3";
 
-	static final List<String> FEATURES = List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_POINT_TO_POINT, FEATURE_WILDCARD,
+	static final List<String> FEATURES = List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_ORDERED, FEATURE_POINT_TO_POINT, FEATURE_WILDCARD,
 			FEATURE_QOS, FEATURE_RETAIN, FEATURE_AUTO_CREATE, FEATURE_ACKNOWLEDGE);
 
 
@@ -100,6 +102,16 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 	private volatile MqttAsyncClient client;
 	/** Broker subscriptions by topic filter, with the local subscriptions they feed. */
 	private final Map<String, SubscriptionGroup> filters = new ConcurrentHashMap<>();
+	/**
+	 * Queues this instance has just left, by topic filter: the broker may have sent messages for
+	 * them before it learned of the UNSUBSCRIBE, and those go back to the queue. The value is the
+	 * {@link System#nanoTime()} until which the entry is kept, {@link Long#MAX_VALUE} until the
+	 * broker answered.
+	 */
+	private final Map<String, Long> leaving = new ConcurrentHashMap<>();
+	private static final long LEAVING_GRACE_NANOS = TimeUnit.SECONDS.toNanos(10);
+	/** What a packet may carry besides the largest payload: the topic (at most 65535 bytes) and the header. */
+	static final int PACKET_OVERHEAD = 1 << 17;
 	/** Most fingerprints of re-queued messages kept, see {@link #requeue}. */
 	static final int REQUEUE_MEMORY = 1024;
 
@@ -152,7 +164,8 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 		options.setKeepAliveInterval((int) config.number("keepAliveInterval", 30));
 		options.setConnectionTimeout((int) Math.max(1, (timeoutMillis + 999) / 1000));
 		options.setMaxInflight((int) config.number("maxInflight", 100));
-		options.setMaxInboundPacketSize((int) maxMessageSize);
+		// the limit is that of the payload; a packet carries its topic and header besides
+		options.setMaxInboundPacketSize(maxMessageSize == 0 ? 0 : (int) Math.min(Integer.MAX_VALUE, maxMessageSize + PACKET_OVERHEAD));
 		if (config.username() != null) {
 			options.setUserName(config.username());
 		}
@@ -165,6 +178,7 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 		}
 		client = c;
 		filters.clear();
+		leaving.clear();
 		IMqttToken token = c.connect(options);
 		token.waitForCompletion(timeoutMillis);
 		if (!c.isConnected()) {
@@ -182,9 +196,9 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 			return;
 		}
 		try {
-			if (c.isConnected()) {
-				c.disconnectForcibly(0, 1000, true);
-			}
+			// also while it connects: the client refuses to close then, and left alone it would
+			// keep its socket and threads and could still complete the connect
+			c.disconnectForcibly(0, 1000, c.isConnected());
 		} catch (MqttException | RuntimeException e) {
 			LOG.log(Level.FINE, "MQTT disconnect failed", e);
 		}
@@ -265,26 +279,38 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 	@Override
 	protected void doSubscribe(SubscriptionHandle handle) throws Exception {
 		String filter = topicFilter(handle);
-		SubscriptionGroup group = filters.computeIfAbsent(filter, f -> new SubscriptionGroup(f.startsWith("$share/")));
+		for (;;) {
+			SubscriptionGroup group = filters.computeIfAbsent(filter, f -> new SubscriptionGroup(f.startsWith("$share/")));
+			// one at a time per filter: the last subscription leaving takes the broker subscription
+			// with it, and one that joins meanwhile must not be left on a group that is gone
+			synchronized (group) {
+				if (filters.get(filter) == group) {
+					subscribe(handle, filter, group);
+					return;
+				}
+			}
+		}
+	}
+
+	/** Called with the monitor of the group, which is the one in {@link #filters}. */
+	private void subscribe(SubscriptionHandle handle, String filter, SubscriptionGroup group) throws Exception {
 		int qos = group.add(handle, qos(handle.context()));
 		if (qos < 0) {
 			return; // the broker subscription serves it
 		}
-		MqttAsyncClient c = client();
+		MqttAsyncClient c;
+		try {
+			c = client();
+		} catch (RuntimeException e) {
+			if (group.remove(handle)) {
+				filters.remove(filter, group);
+			}
+			throw e;
+		}
 		// subscribed again for a higher QoS, the broker sends retained messages again: MQTT 3.1.1
 		// has no retain handling, so existing receivers may get a retained message twice then
 		IMqttMessageListener listener = (topic, message) -> group.dispatch(context(topic, message), message.getPayload(),
-				new SubscriptionGroup.Broker() {
-					@Override
-					public void complete() {
-						Mqtt3Instance.this.complete(c, message);
-					}
-
-					@Override
-					public void requeue() {
-						Mqtt3Instance.this.requeue(c, topic, message);
-					}
-				});
+				new Received(c, topic, message));
 		try {
 			IMqttToken token = c.subscribe(filter, qos, null, null, listener);
 			token.waitForCompletion(config.connectTimeout());
@@ -295,6 +321,8 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 			group.subscribed(granted != null && granted.length > 0 ? granted[0] : qos);
 		} catch (Exception e) {
 			if (group.remove(handle)) {
+				// the broker may have made the subscription all the same, or make it yet
+				unsubscribe(c, filter, null);
 				filters.remove(filter, group);
 			}
 			throw e;
@@ -305,39 +333,172 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 	protected void doUnsubscribe(SubscriptionHandle handle) {
 		String filter = topicFilter(handle);
 		SubscriptionGroup group = filters.get(filter);
-		if (group == null || !group.remove(handle)) {
+		if (group == null) {
 			return;
 		}
-		filters.remove(filter, group);
-		MqttAsyncClient c = client;
-		if (c != null && c.isConnected()) {
-			try {
-				c.unsubscribe(filter);
-			} catch (MqttException | RuntimeException e) {
-				LOG.log(Level.FINE, "MQTT unsubscribe of " + filter + " failed", e);
+		synchronized (group) {
+			if (filters.get(filter) != group || !group.remove(handle)) {
+				return;
+			}
+			// the group leaves the map last: until then a new subscription of the filter finds it
+			// and waits here, so that its SUBSCRIBE follows this UNSUBSCRIBE
+			unsubscribe(client, filter, filter.startsWith("$share/") ? handle.channel() : null);
+			filters.remove(filter, group);
+		}
+	}
+
+	/**
+	 * @param queue the topic filter of a queue whose subscription ends, {@code null} for a topic
+	 */
+	private void unsubscribe(MqttAsyncClient c, String filter, String queue) {
+		if (c == null || !c.isConnected()) {
+			return;
+		}
+		if (queue != null) {
+			leaving.put(queue, Long.MAX_VALUE);
+		}
+		try {
+			c.unsubscribe(filter, null, new IMqttActionListener() {
+				@Override
+				public void onSuccess(IMqttToken token) {
+					answered();
+				}
+
+				@Override
+				public void onFailure(IMqttToken token, Throwable failure) {
+					answered();
+				}
+
+				private void answered() {
+					if (queue != null) {
+						// what the broker sent before may still wait in the client
+						leaving.replace(queue, System.nanoTime() + LEAVING_GRACE_NANOS);
+					}
+				}
+			});
+		} catch (MqttException | RuntimeException e) {
+			LOG.log(Level.FINE, "MQTT unsubscribe of " + filter + " failed", e);
+			if (queue != null) {
+				leaving.remove(queue);
 			}
 		}
 	}
 
 	/**
-	 * Publishes a rejected message again, as it came; the broker picks the receiver anew. A message
-	 * re-queued before is dropped.
+	 * A message no listener took, for a subscription of this instance: the broker resumed the
+	 * session and sends what it kept before the subscriptions are restored, which is when their
+	 * listeners are set.
+	 *
+	 * @return {@code false} if the instance has no subscription for the topic
 	 */
-	private void requeue(MqttAsyncClient c, String topic, MqttMessage message) {
+	private boolean resumed(MqttAsyncClient c, String topic, MqttMessage message) {
+		SubscriptionGroup topics = null;
+		SubscriptionGroup queue = null;
+		for (SubscriptionHandle h : openSubscriptions()) {
+			if (!MqttTopic.isMatched(h.channel(), topic)) {
+				continue;
+			}
+			if (topicFilter(h).startsWith("$share/")) {
+				queue = queue == null ? new SubscriptionGroup(true) : queue;
+				queue.add(h, 0);
+			} else {
+				topics = topics == null ? new SubscriptionGroup(false) : topics;
+				topics.add(h, 0);
+			}
+		}
+		// which of its subscriptions the broker sent it for is not known: the topic comes first
+		SubscriptionGroup group = topics != null ? topics : queue;
+		if (group == null) {
+			return false;
+		}
+		group.dispatch(context(topic, message), message.getPayload(), new Received(c, topic, message));
+		return true;
+	}
+
+	/** @return {@code true} if the topic belongs to a queue this instance has just left */
+	private boolean left(String topic) {
+		if (leaving.isEmpty()) {
+			return false;
+		}
+		long now = System.nanoTime();
+		leaving.values().removeIf(until -> until != Long.MAX_VALUE && until - now < 0);
+		for (String queue : leaving.keySet()) {
+			if (MqttTopic.isMatched(queue, topic)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Publishes a rejected message again, as it came; the broker picks the receiver anew.
+	 *
+	 * @return the promise of the copy, {@code null} if the message was re-queued before and is dropped
+	 */
+	private Promise<Void> requeue(String topic, MqttMessage message) {
 		long fingerprint = ((long) topic.hashCode() << 32) ^ (Arrays.hashCode(message.getPayload()) & 0xffffffffL);
 		synchronized (requeued) {
 			if (requeued.remove(fingerprint) != null) {
 				LOG.fine(() -> "Dropping a rejected message on " + topic + ": it was re-queued before");
-				return;
+				return null;
 			}
 			requeued.put(fingerprint, Boolean.TRUE);
 		}
-		try {
-			c.publish(topic, message.getPayload(), message.getQos(), false);
-		} catch (MqttException | RuntimeException e) {
-			LOG.log(Level.WARNING, "MQTT re-queue of a rejected message on " + topic + " failed", e);
-		}
+		return handBack(topic, message);
 	}
+
+	/** Publishes a queue message no subscription of this instance saw again, as it came. */
+	private Promise<Void> handBack(String topic, MqttMessage message) {
+		return publishAgain(new SimpleMessageContextBuilder().channel(topic).extensionEntry(EXTENSION_QOS, message.getQos()).buildSimple(),
+				message.getPayload());
+	}
+
+	/**
+	 * A received message on its way through the subscriptions. One that goes back to its queue is
+	 * published again through the send window of the instance, as every message is, and completed
+	 * at the broker once that copy is confirmed: if the copy fails, the original stays unsettled
+	 * and the broker sends it again after the next connect.
+	 */
+	private final class Received implements SubscriptionGroup.Broker {
+
+		private final MqttAsyncClient c;
+		private final String topic;
+		private final MqttMessage message;
+		/** The copy on its way back to the queue, {@code null} if there is none; guarded by this. */
+		private Promise<Void> again;
+
+		Received(MqttAsyncClient c, String topic, MqttMessage message) {
+			this.c = c;
+			this.topic = topic;
+			this.message = message;
+		}
+
+		@Override
+		public void complete() {
+			Promise<Void> copy;
+			synchronized (this) {
+				copy = again;
+			}
+			if (copy == null) {
+				Mqtt3Instance.this.complete(c, message);
+				return;
+			}
+			copy.onSuccess(done -> Mqtt3Instance.this.complete(c, message)).onFailure(e -> LOG.log(Level.WARNING,
+					"MQTT could not give a message on " + topic + " back to its queue; the broker sends it again after the next connect", e));
+		}
+
+		@Override
+		public synchronized void requeue() {
+			again = Mqtt3Instance.this.requeue(topic, message);
+		}
+
+		@Override
+		public synchronized void handBack() {
+			again = Mqtt3Instance.this.handBack(topic, message);
+		}
+
+	}
+
 
 	private void complete(MqttAsyncClient c, MqttMessage message) {
 		if (message.getQos() == 0) {
@@ -377,9 +538,15 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 
 		@Override
 		public void messageArrived(String topic, MqttMessage message) {
-			// only messages no subscription listener took, left over from an ended subscription;
-			// acknowledge and drop
-			complete(owner, message);
+			// only messages no subscription listener took, left over from an ended subscription:
+			// those of a queue go back to it, the others every receiver has anyway
+			if (left(topic)) {
+				Received received = new Received(owner, topic, message);
+				received.handBack();
+				received.complete();
+			} else if (!resumed(owner, topic, message)) {
+				complete(owner, message);
+			}
 		}
 
 		@Override

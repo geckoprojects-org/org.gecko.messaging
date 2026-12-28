@@ -71,8 +71,21 @@ public final class Features {
 	 */
 	public void require(String feature, String what) {
 		if (!features.contains(feature)) {
-			throw new FeatureNotSupportedException(feature, what + " needs the feature '" + feature + "', which this instance does not support");
+			throw new FeatureNotSupportedException(feature,
+					what + " needs the feature '" + feature + "', which this instance does not support" + whyNot(feature));
 		}
+	}
+
+	/**
+	 * @param feature a feature the instance lacks
+	 * @return what it lacks it for, if that is the order of messages; empty otherwise
+	 */
+	String whyNot(String feature) {
+		boolean stream = FEATURE_REPLY_TO_MANY.equals(feature)
+				|| FEATURE_REPLY_TO_SESSION.equals(feature);
+		return stream && !features.contains(FEATURE_ORDERED)
+				? ": its protocol keeps no order of messages (feature '" + FEATURE_ORDERED + "')"
+				: "";
 	}
 
 	/**

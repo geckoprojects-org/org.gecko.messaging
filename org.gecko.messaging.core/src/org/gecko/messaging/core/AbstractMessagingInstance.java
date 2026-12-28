@@ -210,7 +210,12 @@ public abstract class AbstractMessagingInstance {
 			// the envelope carries these whatever the protocol has itself
 			f.addAll(STRUCTURED_ENVELOPE_FEATURES);
 		}
-		if (f.containsAll(List.of(FEATURE_REPLY_TO, FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_HEADERS, FEATURE_GENERATE_REPLY_CHANNEL))) {
+		if (!f.contains(FEATURE_ORDERED)) {
+			// a stream of responses is its order; none is made up for a protocol that keeps none
+			f.remove(FEATURE_REPLY_TO_MANY);
+		}
+		if (f.containsAll(List.of(FEATURE_ORDERED, FEATURE_REPLY_TO, FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_HEADERS,
+				FEATURE_GENERATE_REPLY_CHANNEL))) {
 			// sessions are built of these: generated channels, correlation and control headers
 			f.add(FEATURE_REPLY_TO_SESSION);
 		}
@@ -620,6 +625,7 @@ public abstract class AbstractMessagingInstance {
 			}
 		}
 		OsgiBinding binding = osgi;
+		leaveQueues();
 		setState(ConnectionState.CLOSED, false, false, null);
 		publishWait.failAll("is stopped");
 		sendWindow.failAll("is stopped");
@@ -648,6 +654,33 @@ public abstract class AbstractMessagingInstance {
 		scheduler.shutdownNow();
 		shutdown(workers);
 		shutdown(callbacks);
+	}
+
+	/**
+	 * Ends the queue subscriptions while the connection still stands: what they hold and the
+	 * application never saw goes back to the queues, which a protocol can only do connected.
+	 * Waits, bounded, for the copies a protocol publishes for that.
+	 */
+	private void leaveQueues() {
+		if (state != ConnectionState.CONNECTED) {
+			return;
+		}
+		for (SubscriptionHandle h : new ArrayList<>(subscriptions)) {
+			if (h.isQueue()) {
+				closeSubscription(h, null);
+			}
+		}
+		long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.min(config.connectTimeout(), LEAVE_QUEUES_MILLIS));
+		synchronized (givenBack) {
+			try {
+				long left;
+				while (givenBack[0] > 0 && (left = end - System.nanoTime()) > 0) {
+					givenBack.wait(Math.max(1, TimeUnit.NANOSECONDS.toMillis(left)));
+				}
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		}
 	}
 
 	private static void shutdown(ExecutorService executor) {
@@ -770,6 +803,27 @@ public abstract class AbstractMessagingInstance {
 		signalConnected();
 		// what waited for the connection goes out before anything published later
 		publishWait.send();
+		// a protocol reports a loss once, and one reported before the state was CONNECTED was
+		// ignored: without this look nothing would ever notice it
+		if (!linkUp()) {
+			connectionLost(new MessagingException("The connection of " + config.name() + " was lost right after it was made"));
+		}
+	}
+
+	/**
+	 * The subscriptions of the instance that are not closed, made on the broker or not yet. For a
+	 * protocol whose broker sends before the subscriptions of a resumed session are restored.
+	 *
+	 * @return a snapshot
+	 */
+	protected final List<SubscriptionHandle> openSubscriptions() {
+		List<SubscriptionHandle> open = new ArrayList<>();
+		for (SubscriptionHandle h : subscriptions) {
+			if (!h.isClosed()) {
+				open.add(h);
+			}
+		}
+		return open;
 	}
 
 	private void safeDisconnect() {
@@ -1086,10 +1140,58 @@ public abstract class AbstractMessagingInstance {
 	 */
 	Promise<Void> send(SimpleMessageContext context, ByteBuffer payload) {
 		try {
+			if (context instanceof AsReceived) {
+				return publishOnWire(context, payload);
+			}
 			return cloudEvents.publish(context, payload, wire);
 		} catch (Exception e) {
 			return promises.failed(e);
 		}
+	}
+
+	/** The copies of {@link #publishAgain} not yet confirmed; guarded by itself. */
+	private final int[] givenBack = new int[1];
+	/** How long a stop waits at most for what goes back to the queues. */
+	private static final long LEAVE_QUEUES_MILLIS = 2000;
+
+	/** The context of a message that goes out as it was received: it is encoded already. */
+	private static final class AsReceived extends SimpleMessageContext {
+
+		AsReceived(SimpleMessageContext received) {
+			super(received, null);
+		}
+
+	}
+
+	/**
+	 * Publishes a received message again as it came, for a protocol that gives a message back to
+	 * a queue by publishing it. The message takes room in the send window like every single
+	 * publish and waits for it if need be, so that it neither exceeds what the broker accepts
+	 * nor takes the room of a message the application sends. It does not wait for a connection.
+	 *
+	 * @param received the context as received, with what the protocol changes for the copy
+	 * @param payload the payload as received
+	 * @return the promise of the copy
+	 */
+	protected final Promise<Void> publishAgain(SimpleMessageContext received, byte[] payload) {
+		if (state != ConnectionState.CONNECTED) {
+			return promises.failed(new MessagingException("Messaging instance " + config.name() + " is not connected (" + state + ")"));
+		}
+		Promise<Void> copy;
+		synchronized (givenBack) {
+			givenBack[0]++;
+		}
+		try {
+			copy = handOver(new AsReceived(received), ByteBuffer.wrap(payload), Room.NONE, null);
+		} catch (RuntimeException e) {
+			copy = promises.failed(e);
+		}
+		return copy.onResolve(() -> {
+			synchronized (givenBack) {
+				givenBack[0]--;
+				givenBack.notifyAll();
+			}
+		});
 	}
 
 	/**
@@ -1543,11 +1645,13 @@ public abstract class AbstractMessagingInstance {
 			} finally {
 				h.deliveryLock.unlock();
 			}
-			if (!h.sink().takesItself()) {
-				AcknowledgeSupport ack = AcknowledgeSupport.of(message);
-				if (ack != null) {
-					ack.taken();
-				}
+			AcknowledgeSupport ack = AcknowledgeSupport.of(message);
+			if (ack != null && h.isClosed()) {
+				// the subscription closed while this message was on its way into it: the close has
+				// gone through the open ones already and did not see this one
+				ack.abandoned();
+			} else if (ack != null && !h.sink().takesItself()) {
+				ack.taken();
 			}
 			if (r < 0) {
 				closeSubscription(h, null);

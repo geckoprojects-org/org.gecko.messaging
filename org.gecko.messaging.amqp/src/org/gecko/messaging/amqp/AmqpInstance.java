@@ -25,7 +25,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -87,7 +89,7 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 	/** The protocol name. */
 	public static final String PROTOCOL = "amqp";
 
-	static final List<String> FEATURES = List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_POINT_TO_POINT, FEATURE_WILDCARD,
+	static final List<String> FEATURES = List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_ORDERED, FEATURE_POINT_TO_POINT, FEATURE_WILDCARD,
 			FEATURE_CHANNEL_EXTENSION, FEATURE_CONTENT_TYPE, FEATURE_HEADERS, FEATURE_QOS, FEATURE_TIME_TO_LIVE,
 			FEATURE_AUTO_CREATE, FEATURE_DURABLE, FEATURE_ACKNOWLEDGE, FEATURE_REPLY_TO, FEATURE_REPLY_TO_MANY,
 			FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_GENERATE_CORRELATION_ID, FEATURE_GENERATE_REPLY_CHANNEL);
@@ -101,8 +103,13 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 	private final int maxMessageSize;
 	private volatile Connection connection;
 	/** The channel of publishing and declaring; reopened when an error closed it. */
-	private Channel publishChannel;
-	private final Object publishLock = new Object();
+	private volatile Channel publishChannel;
+	/**
+	 * Held while a message is written. A lock with a deadline, not a monitor: a broker that stops
+	 * reading (memory or disk alarm) holds the writer, and neither the next publish nor the
+	 * disconnect may wait for it without end.
+	 */
+	private final ReentrantLock publishLock = new ReentrantLock();
 	/** Publishes waiting for their confirm, by delivery tag. */
 	private final ConcurrentNavigableMap<Long, Deferred<Void>> unconfirmed = new ConcurrentSkipListMap<>();
 	/** Exchanges and queues declared on this connection, so a publish declares only once. */
@@ -179,7 +186,8 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		factory.setHandshakeTimeout((int) timeoutMillis);
 		factory.setRequestedHeartbeat((int) config.number("heartbeat", 30));
 		// the client's own default is 64 MiB
-		factory.setMaxInboundMessageBodySize(maxMessageSize);
+		// the client refuses a body of this size or more: one more, so that the largest arrives
+		factory.setMaxInboundMessageBodySize(maxMessageSize <= 0 || maxMessageSize == Integer.MAX_VALUE ? Integer.MAX_VALUE : maxMessageSize + 1);
 		Connection c = factory.newConnection(config.clientId());
 		c.addShutdownListener(cause -> {
 			if (connection == c && !cause.isInitiatedByApplication()) {
@@ -188,9 +196,7 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		});
 		declared.clear();
 		connection = c;
-		synchronized (publishLock) {
-			publishChannel = openPublishChannel(c);
-		}
+		publishChannel = openPublishChannel(c);
 		// AMQP has no session to resume
 		return false;
 	}
@@ -207,6 +213,14 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 			@Override
 			public void handleNack(long tag, boolean multiple) {
 				settle(tag, multiple, new MessagingException("The broker refused the message"));
+			}
+		});
+		ch.addReturnListener((code, text, exchange, routingKey, properties, body) -> {
+			// a message for a queue that does not exist: the broker confirms it all the same
+			Long tag = Extensions.number(properties == null ? null : properties.getMessageId());
+			Deferred<Void> d = tag == null ? null : unconfirmed.remove(tag);
+			if (d != null) {
+				d.fail(new MessagingException("The broker has no queue '" + routingKey + "' for the message (" + text + ")"));
 			}
 		});
 		ch.addShutdownListener(cause -> {
@@ -249,9 +263,8 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		Connection c = connection;
 		connection = null;
 		declared.clear();
-		synchronized (publishLock) {
-			publishChannel = null;
-		}
+		// not under the lock: a writer the broker holds is released by the abort below
+		publishChannel = null;
 		if (c == null) {
 			return;
 		}
@@ -292,7 +305,7 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		return c;
 	}
 
-	/** Must be called under {@link #publishLock}. */
+	/** Must be called with {@link #publishLock} held. */
 	private Channel publishChannel() throws IOException {
 		Channel ch = publishChannel;
 		if (ch == null || !ch.isOpen()) {
@@ -351,11 +364,19 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		byte[] bytes = new byte[payload.remaining()];
 		payload.get(bytes);
 		int qos = qos(context);
-		AMQP.BasicProperties props = properties(context);
+		AMQP.BasicProperties.Builder props = properties(context);
 		boolean queue = isQueue(context);
 		String extension = context.getChannelExtension();
+		// the client counts a publish before it encodes it, and refuses these while encoding: its
+		// count and the broker's would differ from then on, and every confirm be that of another
+		shortString("The channel", context.getChannel());
+		shortString("The channel extension", extension);
 		Deferred<Void> deferred = promises.deferred();
-		synchronized (publishLock) {
+		if (!publishLock.tryLock(config.connectTimeout(), TimeUnit.MILLISECONDS)) {
+			throw new MessagingException("The broker of " + getName() + " takes no messages: a publish waits since "
+					+ config.connectTimeout() + " ms");
+		}
+		try {
 			Channel ch = publishChannel();
 			String exchange;
 			String routingKey;
@@ -372,15 +393,29 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 				routingKey = context.getChannel();
 			}
 			long tag = ch.getNextPublishSeqNo();
+			// a confirmed message for a queue comes back if the queue does not exist; the tag
+			// tells which one it was
+			boolean mandatory = queue && qos == QOS_AT_LEAST_ONCE;
+			if (mandatory) {
+				props.messageId(Long.toString(tag));
+			}
 			if (qos == QOS_AT_LEAST_ONCE) {
 				unconfirmed.put(tag, deferred);
 			}
 			try {
-				ch.basicPublish(exchange, routingKey, props, bytes);
-			} catch (IOException | RuntimeException e) {
+				ch.basicPublish(exchange, routingKey, mandatory, props.build(), bytes);
+			} catch (IOException e) {
 				unconfirmed.remove(tag);
 				throw e;
+			} catch (RuntimeException e) {
+				unconfirmed.remove(tag);
+				// refused while encoding, after it was counted: this channel's count is off for good
+				publishChannel = null;
+				abort(ch);
+				throw e;
 			}
+		} finally {
+			publishLock.unlock();
 		}
 		if (qos == QOS_AT_MOST_ONCE) {
 			deferred.resolve(null);
@@ -388,7 +423,27 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		return deferred.getPromise();
 	}
 
-	private static AMQP.BasicProperties properties(SimpleMessageContext context) {
+	/** A short string of AMQP has at most 255 bytes. */
+	private static void shortString(String what, String value) {
+		if (value != null && value.length() > 85 && value.getBytes(UTF_8).length > 255) {
+			throw new MessagingException(what + " of a message has " + value.getBytes(UTF_8).length
+					+ " bytes, AMQP takes 255 at most");
+		}
+	}
+
+	private static void abort(Channel ch) {
+		try {
+			ch.abort();
+		} catch (IOException | RuntimeException e) {
+			LOG.log(Level.FINE, "AMQP channel abort failed", e);
+		}
+	}
+
+	private static AMQP.BasicProperties.Builder properties(SimpleMessageContext context) {
+		shortString("The content type", context.getContentType());
+		shortString("The content encoding", context.getContentEncoding());
+		shortString("The correlation id", context.getCorrelationId());
+		shortString("The reply-to channel", context.getReplyToChannel());
 		AMQP.BasicProperties.Builder b = new AMQP.BasicProperties.Builder();
 		b.contentType(context.getContentType());
 		b.contentEncoding(context.getContentEncoding());
@@ -401,10 +456,13 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		}
 		if (!context.getHeaders().isEmpty()) {
 			Map<String, Object> headers = new HashMap<>();
-			context.getHeaders().forEach((k, v) -> headers.put(k, headerValue(v)));
+			context.getHeaders().forEach((k, v) -> {
+				shortString("The header name '" + k + "'", k);
+				headers.put(k, headerValue(v));
+			});
 			b.headers(headers);
 		}
-		return b.build();
+		return b;
 	}
 
 	/** The client encodes only certain types; anything else travels as text. */
@@ -499,6 +557,12 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 					// the broker flags a message it delivers again: re-queued once, it is dropped
 					nack(tag, requeue && !envelope.isRedeliver());
 				}
+
+				@Override
+				public void handBack() {
+					// never seen by the application: back to the queue, delivered before or not
+					nack(tag, true);
+				}
 			});
 		}
 
@@ -532,7 +596,12 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 
 		@Override
 		public void handleShutdownSignal(String consumerTag, ShutdownSignalException sig) {
-			// a lost connection is handled by the instance, which restores the subscription
+			// a lost connection is handled by the instance, which restores the subscription; a
+			// channel the broker closed alone (acknowledgement timeout, an operator) is not
+			if (!sig.isHardError() && !sig.isInitiatedByApplication()) {
+				handle.fail(new MessagingException("The broker closed the channel of the subscription of " + handle.channel()
+						+ ": " + sig.getMessage()));
+			}
 		}
 
 	}

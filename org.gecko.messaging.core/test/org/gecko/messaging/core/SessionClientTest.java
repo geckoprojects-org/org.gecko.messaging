@@ -344,8 +344,10 @@ class SessionClientTest {
 		assertThat(number(control("credit").getHeaders().get(HEADER_SESSION_GRANTED))).as("taken and the window")
 				.isEqualTo(window + window / 2);
 		// the responder never got it: the ping of a silent session says it again
-		await(() -> control("ping") != null);
-		assertThat(number(control("ping").getHeaders().get(HEADER_SESSION_GRANTED))).isGreaterThanOrEqualTo(window + window / 2);
+		// a ping put together before that credit message may follow it with an older total: the
+		// responder takes the largest it has seen, and the next ping says the newest
+		await(() -> control("ping") != null
+				&& number(control("ping").getHeaders().get(HEADER_SESSION_GRANTED)) >= window + window / 2);
 	}
 
 	/**

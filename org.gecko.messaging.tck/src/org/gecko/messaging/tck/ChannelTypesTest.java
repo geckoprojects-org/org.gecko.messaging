@@ -17,14 +17,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.TimeoutException;
 
 import org.gecko.messaging.api.FeatureNotSupportedException;
 import org.gecko.messaging.api.Message;
 import org.gecko.messaging.api.MessageContext;
 import org.gecko.messaging.api.MessageContextBuilder;
+import org.gecko.messaging.api.MessageSubscription;
+import org.gecko.messaging.api.acknowledge.AcknowledgeMessageContext;
+import org.gecko.messaging.api.acknowledge.AcknowledgeMessageContextBuilder;
 import org.junit.jupiter.api.Test;
+import org.osgi.util.promise.Promise;
 import org.osgi.util.pushstream.PushStream;
 
 /**
@@ -46,6 +55,102 @@ public class ChannelTypesTest extends AbstractMessagingTest {
 		tck.await("all queue messages", () -> a.size() + b.size() >= n);
 		tck.settle();
 		assertThat(a.size() + b.size()).as("each message exactly once").isEqualTo(n);
+	}
+
+	/**
+	 * A receiver that leaves a queue hands back what it was sent and did not process: also what
+	 * the broker sent before it learned of the end of the subscription (MSG120).
+	 */
+	@Test
+	void noQueueMessageIsLostWhenOneOfTwoReceiversLeaves() throws Exception {
+		oneOfTwoReceiversLeaves(Leaving.RECEIVER);
+	}
+
+	/**
+	 * As above, the receiver leaving because its instance stops with messages in its buffer.
+	 */
+	@Test
+	void noQueueMessageIsLostWhenTheInstanceOfAReceiverStops() throws Exception {
+		oneOfTwoReceiversLeaves(Leaving.INSTANCE);
+	}
+
+	private enum Leaving {
+		/** The stream of a receiver is closed. */
+		RECEIVER,
+		/** The stream of a slow receiver is closed, on the instance that publishes. */
+		SENDER,
+		/** The instance of a slow receiver stops. */
+		INSTANCE
+	}
+
+	/**
+	 * As above, the leaving receiver being the instance that publishes at the same time: what it
+	 * hands back shares the way out with what it sends.
+	 */
+	@Test
+	void noQueueMessageIsLostWhenTheReceiverThatLeavesAlsoSends() throws Exception {
+		oneOfTwoReceiversLeaves(Leaving.SENDER);
+	}
+
+	private void oneOfTwoReceiversLeaves(Leaving how) throws Exception {
+		boolean senderLeaves = how == Leaving.SENDER;
+		boolean slow = how != Leaving.RECEIVER;
+		assumeTrue(tck.has(FEATURE_POINT_TO_POINT));
+		try (Sibling other = new Sibling(tck, "other", Map.of())) {
+			other.awaitConnected();
+			MessageSubscription stays = senderLeaves ? other.service(MessageSubscription.class) : subscription;
+			MessageSubscription leaves = senderLeaves ? subscription : other.service(MessageSubscription.class);
+			// half a send window: what the leaving receiver gives back to the queue goes through
+			// the same window as the publishes of its instance
+			int burst = 50;
+			MessageContext queue = builder().channel(tck.channel("leaving")).extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE)
+					.extensionEntry(EXTENSION_AUTO_CREATE, tck.has(FEATURE_AUTO_CREATE) ? Boolean.TRUE : null).buildContext();
+			Set<String> received = ConcurrentHashMap.newKeySet();
+			PushStream<Message> staying = track(stays.subscribe(queue));
+			staying.forEach(m -> received.add(Tck.text(m)));
+			// with automatic acknowledgement a message is settled when the stream takes it, also
+			// one a closing stream then drops; here the receiver settles what it has processed
+			MessageContext manual = builder().channel(queue.getChannel()).extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE)
+					.extensionEntry(EXTENSION_AUTO_CREATE, tck.has(FEATURE_AUTO_CREATE) ? Boolean.TRUE : null)
+					.adapt(AcknowledgeMessageContextBuilder.class).manualAcknowledge().requeueOnReject(true).messageContextBuilder()
+					.buildContext();
+			PushStream<Message> leaving = track(leaves.subscribe(manual));
+			leaving.forEach(m -> {
+				if (slow) {
+					// slow: what the broker sent it is still in its buffer when it leaves
+					LockSupport.parkNanos(2_000_000);
+				}
+				received.add(Tck.text(m));
+				((AcknowledgeMessageContext) m.getContext()).getAcknowledgeHandler().acknowledge();
+			});
+			int n = 2000;
+			boolean left = false;
+			List<Promise<Void>> sent = new ArrayList<>();
+			for (int i = 0; i < n; i++) {
+				sent.add(publisher.publish(builder().content(Tck.bytes(Integer.toString(i))).buildMessage(), queue));
+				if (sent.size() == burst || i == n - 1) {
+					if (i >= n / 4 && !left) {
+						// with a whole burst on its way
+						left = true;
+						if (how == Leaving.INSTANCE) {
+							other.close();
+						} else {
+							leaving.close();
+						}
+					}
+					// in bursts: single publishes are not held back by a send window
+					for (Promise<Void> p : sent) {
+						assertThat(p.getFailure()).isNull();
+					}
+					sent.clear();
+				}
+			}
+			try {
+				tck.await("all queue messages", () -> received.size() >= n);
+			} catch (AssertionError e) {
+				assertThat(received).as("the messages received by the two").hasSize(n);
+			}
+		}
 	}
 
 	@Test
