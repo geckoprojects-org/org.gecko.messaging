@@ -840,7 +840,8 @@ class InMemoryInstanceTest {
 		done.getValue();
 		assertThat(done.getFailure()).isNull();
 		assertThat(responses).containsExactlyElementsOf(IntStream.range(0, 200).mapToObj(String::valueOf).toList());
-		assertThat(i.getRuntimeDTO().replyStreams).isEmpty();
+		// the stream leaves the instance when it has closed, which its promise does not wait for
+		await(() -> i.getRuntimeDTO().replyStreams.length == 0);
 	}
 
 	@Test
