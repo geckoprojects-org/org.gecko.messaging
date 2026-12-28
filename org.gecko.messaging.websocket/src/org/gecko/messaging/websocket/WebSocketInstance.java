@@ -32,6 +32,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -58,8 +59,10 @@ import org.osgi.util.promise.Promise;
  * A channel is a URL path below the base URI: channel {@code a/b} of base {@code ws://host/m} is
  * the WebSocket {@code ws://host/m/a/b}. A hub relays every message of a path to all sessions of
  * that path. The instance keeps one session per channel in use, for publishing and receiving, and
- * one session on the base URI that tells whether the hub is reachable; when any of them closes
- * unexpectedly, the instance reconnects and restores its subscriptions. Every session is pinged
+ * one session on the base URI that tells whether the hub is reachable. When that one closes
+ * unexpectedly, the instance reconnects and restores its subscriptions; when the session of a
+ * channel does, such as one the hub closed because its subscriber did not keep up, only that
+ * session is opened anew, and what was sent to the channel meanwhile is lost. Every session is pinged
  * every {@code keepAliveInterval}, so idle sessions stay open and a dead link is noticed.
  * <p>
  * A WebSocket message is only bytes: the instance announces publish and subscribe. With structured
@@ -105,6 +108,9 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 	/** Largest message sent or received, in bytes. */
 	private final long maxMessageSize;
 	private ScheduledFuture<?> pings;
+	/** Sessions of single channels opened again while the hub stayed. */
+	private final AtomicLong reopened = new AtomicLong();
+	private volatile long reopenWarned;
 
 	/**
 	 * Creates the instance.
@@ -366,6 +372,46 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		}
 	}
 
+	/**
+	 * Opens the session of a channel anew after it ended while the hub is still there. What was
+	 * sent to the channel meanwhile is lost for its subscriptions: the hub keeps nothing.
+	 */
+	private void reopen(ChannelSession ended, Throwable cause) {
+		String channel = ended.channel;
+		ChannelSession c = control;
+		if (c == null || !c.isOpen()) {
+			return; // the connection went as well: all is restored with the next one
+		}
+		try {
+			synchronized (sessions) {
+				if (!sessions.remove(channel, ended)) {
+					return; // replaced or closed meanwhile
+				}
+				publishOnly.remove(channel);
+				if (!subscriptions.containsKey(channel)) {
+					return; // published to only: the next publish opens a session
+				}
+				session(channel);
+			}
+			long n = reopened.incrementAndGet();
+			long now = System.nanoTime();
+			boolean first = n == 1 || now - reopenWarned > TimeUnit.MINUTES.toNanos(1);
+			if (first) {
+				reopenWarned = now;
+			}
+			LOG.log(first ? Level.WARNING : Level.FINE, () -> "WebSocket instance " + getName() + ": the session of channel "
+					+ channel + " ended and was opened again (" + n + " so far); messages of the channel meanwhile are lost: "
+					+ cause);
+		} catch (Exception e) {
+			connectionLost(cause);
+		}
+	}
+
+	/** @return how often the session of a single channel was opened again, for tests */
+	long reopened() {
+		return reopened.get();
+	}
+
 	/** @return the channels with a subscription, for tests */
 	int subscribedChannels() {
 		return subscriptions.size();
@@ -400,8 +446,8 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		private volatile boolean closing;
 		/**
 		 * Messages received and not yet taken by every subscription: the next frame is read only
-		 * while fewer than {@link #window} are, so that a slow subscriber throttles the sender
-		 * through TCP instead of blocking a Jetty thread.
+		 * while fewer than {@link #window} are, so that a slow subscriber holds the messages back
+		 * at the hub instead of blocking a Jetty thread.
 		 */
 		private final AtomicInteger inFlight = new AtomicInteger();
 		private final SubscriptionGroup.Broker taken = new SubscriptionGroup.Broker() {
@@ -522,9 +568,13 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 				return;
 			}
 			closing = true;
-			// an unexpected end of any session: reconnect and restore everything
-			if (this == control || (channel != null && sessions.get(channel) == this)) {
+			if (this == control) {
+				// the hub is gone: reconnect and restore everything
 				connectionLost(cause);
+			} else if (channel != null && sessions.get(channel) == this) {
+				// one channel only, such as a subscriber the hub closed for not keeping up: the
+				// other channels are not touched. Not on this thread, which is one of the client
+				scheduler().schedule(() -> reopen(this, cause), config.reconnectDelay(), TimeUnit.MILLISECONDS);
 			}
 		}
 

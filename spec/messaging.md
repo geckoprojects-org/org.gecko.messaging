@@ -694,7 +694,13 @@ subscription ends is rejected, with re-queue on a queue, also when the consumer 
 while a delivery waits for room in a full `BLOCK` buffer (that delivery returns); one a
 `DISCARD_OLDEST` buffer discards is counted as dropped and rejected without re-queue. Without broker flow control (QoS 0, AMQP
 auto-ack, WebSocket) the queue policy applies; WebSocket reads further frames only while fewer
-than `bufferSize` messages are in flight, so that TCP throttles the hub. MQTT flow control is per
+than `bufferSize` messages are in flight. That holds the messages back at the hub, it does not
+slow the sender: the bundled hub queues a bounded number of frames for a session
+(`maxOutgoingFrames`) and closes one that falls further behind. The instance then opens the
+session of that channel anew, logs a warning and counts it; the messages of that channel sent
+meanwhile are lost, the other channels of the instance and the connection are not touched. A
+publisher receives its own messages back and is closed in the same way if it does not read them:
+the publish then fails. MQTT flow control is per
 connection: a slow subscription holds back the QoS ≥ 1 messages of every subscription of its
 instance, so slow consumers belong in an instance of their own.
 

@@ -143,7 +143,12 @@ public class WebSocketHub {
 		private volatile Session session;
 		/** Closes this session when a frame to it cannot be queued: it does not keep up. */
 		private final Callback sent = Callback.from(() -> {
-		}, failure -> close(StatusCode.POLICY_VIOLATION, "Not reading fast enough"));
+		}, failure -> {
+			// out of its path at once: a member that does not read does not read the close frame
+			// either, and every further message of the path would be tried on it and fail
+			leave();
+			close(StatusCode.POLICY_VIOLATION, "Not reading fast enough");
+		});
 
 		Member(String path) {
 			this.path = path;
