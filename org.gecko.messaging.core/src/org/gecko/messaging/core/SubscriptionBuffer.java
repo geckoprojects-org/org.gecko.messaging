@@ -15,6 +15,7 @@ package org.gecko.messaging.core;
 
 import static org.gecko.messaging.api.MessagingConstants.*;
 
+import java.util.Map;
 import java.util.Locale;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -345,8 +346,19 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 		return true;
 	}
 
+	/**
+	 * The size a message counts with: its payload and its headers. A message can be all headers,
+	 * such as MQTT user properties under an empty payload.
+	 */
 	private static long bytes(Message message) {
-		return message.payload().remaining();
+		long n = message.payload().remaining();
+		Map<String, Object> headers = message.getContext().getHeaders();
+		if (headers != null && !headers.isEmpty()) {
+			for (Map.Entry<String, Object> e : headers.entrySet()) {
+				n += e.getKey().length() + (e.getValue() instanceof CharSequence c ? c.length() : 8);
+			}
+		}
+		return n;
 	}
 
 	/** Fills in the buffer part of a subscription DTO. */

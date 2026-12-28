@@ -99,4 +99,23 @@ class AmqpInstanceTest {
 		assertThat(a.channelMatches("a/b", "a/b")).isTrue();
 	}
 
+	/** What would fail on every connect attempt is refused when the instance is made. */
+	@Test
+	void optionsTheClientWouldRefuseAreRefusedAtActivation() {
+		String[][] bad = { { "uri", "ssl://localhost:1" }, { "uri", "amqp://u:p^w@localhost:1" }, { "heartbeat", "-1" },
+				{ "heartbeat", "soon" }, { "maxMessageSize", "-1" }, { "prefetch", "70000" } };
+		for (String[] option : bad) {
+			Map<String, Object> extra = new HashMap<>(Map.of(option[0], option[1]));
+			if (option[0].equals("prefetch")) {
+				extra.put("bufferSize", 70_000L);
+			}
+			assertThatThrownBy(() -> instance(extra)).as("%s=%s", option[0], option[1]).isInstanceOf(MessagingException.class)
+					.hasMessageContaining(option[0]).satisfies(e -> {
+						for (Throwable t = e; t != null; t = t.getCause()) {
+							assertThat(String.valueOf(t.getMessage())).doesNotContain("p^w");
+						}
+					});
+		}
+	}
+
 }
