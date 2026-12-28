@@ -1,0 +1,158 @@
+[DEBUG] Services updated for configurator: [[org.osgi.service.cm.ConfigurationAdmin]] - null
+[DEBUG] Starting new configurator
+[DEBUG] Adding bundle org.apache.felix.framework:7.0.5 (0) : active
+[DEBUG] Adding bundle assertj-core:3.27.7 (1) : active
+[DEBUG] Adding bundle com.grack.nanojson:1.10.0 (2) : active
+[DEBUG] Adding bundle com.rabbitmq.client:5.37.0 (3) : active
+[DEBUG] Adding bundle io.netty.buffer:4.2.20.Final (4) : active
+[DEBUG] Adding bundle io.netty.codec-base:4.2.20.Final (5) : active
+[DEBUG] Adding bundle io.netty.common:4.2.20.Final (6) : active
+[DEBUG] Adding bundle io.netty.handler:4.2.20.Final (7) : active
+[DEBUG] Adding bundle io.netty.resolver:4.2.20.Final (8) : active
+[DEBUG] Adding bundle io.netty.transport:4.2.20.Final (9) : active
+[DEBUG] Adding bundle io.netty.transport-native-unix-common:4.2.20.Final (10) : active
+[DEBUG] Adding bundle junit-jupiter-api:5.14.2 (11) : active
+[DEBUG] Adding bundle junit-jupiter-engine:5.14.2 (12) : active
+[DEBUG] Adding bundle junit-jupiter-params:5.14.2 (13) : active
+[DEBUG] Adding bundle junit-platform-commons:1.14.2 (14) : active
+[DEBUG] Adding bundle junit-platform-engine:1.14.2 (15) : active
+[DEBUG] Adding bundle junit-platform-launcher:1.14.2 (16) : active
+[DEBUG] Adding bundle net.bytebuddy.byte-buddy:1.18.4 (17) : active
+[DEBUG] Adding bundle org.apache.felix.cm.json:2.0.6 (19) : active
+[DEBUG] Adding bundle org.apache.felix.configadmin:1.9.26 (20) : active
+[DEBUG] Adding bundle org.apache.felix.configurator:1.0.18 (21) : starting
+[DEBUG] Started services listener for configurator.
+[DEBUG] Adding bundle org.apache.felix.configurator:1.0.18 (21) : active
+[DEBUG] Adding bundle org.apache.felix.scr:2.2.12 (22) : starting
+[DEBUG] Adding bundle org.apache.felix.scr:2.2.12 (22) : active
+[DEBUG] Adding bundle org.eclipse.parsson.jakarta.json:1.1.7 (23) : starting
+[DEBUG] Adding bundle org.eclipse.parsson.jakarta.json:1.1.7 (23) : active
+[DEBUG] Adding bundle org.gecko.messaging.amqp:2.0.0.202612282014-SNAPSHOT (24) : starting
+[DEBUG] Adding bundle org.gecko.messaging.amqp:2.0.0.202612282014-SNAPSHOT (24) : active
+[DEBUG] Adding bundle org.gecko.messaging.amqp.tck:2.0.0.202612282014-SNAPSHOT (25) : starting
+[DEBUG] Adding bundle org.gecko.messaging.amqp.tck:2.0.0.202612282014-SNAPSHOT (25) : active
+[DEBUG] Adding bundle org.gecko.messaging.api:2.0.0.202612282009-SNAPSHOT (26) : starting
+[DEBUG] Adding bundle org.gecko.messaging.api:2.0.0.202612282009-SNAPSHOT (26) : active
+[DEBUG] Adding bundle org.gecko.messaging.core:2.0.0.202612282009-SNAPSHOT (27) : starting
+[DEBUG] Adding bundle org.gecko.messaging.core:2.0.0.202612282009-SNAPSHOT (27) : active
+[DEBUG] Adding bundle org.gecko.messaging.tck:2.0.0.202612282009-SNAPSHOT (28) : starting
+[DEBUG] Adding bundle org.gecko.messaging.tck:2.0.0.202612282009-SNAPSHOT (28) : active
+[DEBUG] Adding bundle org.opentest4j:1.3.0 (29) : starting
+[DEBUG] Adding bundle org.opentest4j:1.3.0 (29) : active
+[DEBUG] Adding bundle org.osgi.service.component:1.5.1.202212101352 (30) : starting
+[DEBUG] Adding bundle org.osgi.service.component:1.5.1.202212101352 (30) : active
+[DEBUG] Adding bundle org.osgi.test.common:1.3.0 (31) : starting
+[DEBUG] Adding bundle org.osgi.test.common:1.3.0 (31) : active
+[DEBUG] Adding bundle org.osgi.test.junit5:1.3.0 (32) : starting
+[DEBUG] Adding bundle org.osgi.test.junit5:1.3.0 (32) : active
+[DEBUG] Adding bundle org.osgi.util.converter:1.0.9.202202082230 (33) : starting
+[DEBUG] Adding bundle org.osgi.util.converter:1.0.9.202202082230 (33) : active
+[DEBUG] Adding bundle org.osgi.util.function:1.2.0.202606290759 (34) : starting
+[DEBUG] Adding bundle org.osgi.util.function:1.2.0.202606290759 (34) : active
+[DEBUG] Adding bundle org.osgi.util.promise:1.3.0.202212101352 (35) : starting
+[DEBUG] Adding bundle org.osgi.util.promise:1.3.0.202212101352 (35) : active
+[DEBUG] Adding bundle org.osgi.util.pushstream:1.1.0.202212101352 (36) : starting
+[DEBUG] Adding bundle org.osgi.util.pushstream:1.1.0.202212101352 (36) : active
+[DEBUG] Adding bundle slf4j.api:2.0.17 (37) : starting
+[DEBUG] Adding bundle slf4j.api:2.0.17 (37) : active
+[DEBUG] Adding bundle slf4j.simple:2.0.17 (38) : starting
+Dez. 28, 2026 9:24:14 PM org.apache.aries.spifly.BaseActivator log
+INFORMATION: Registered provider org.slf4j.simple.SimpleServiceProvider of service org.slf4j.spi.SLF4JServiceProvider in bundle slf4j.simple
+[DEBUG] Adding bundle slf4j.simple:2.0.17 (38) : active
+[DEBUG] Adding bundle org.apiguardian.api:1.1.2 (39) : starting
+[DEBUG] Adding bundle org.apiguardian.api:1.1.2 (39) : active
+[DEBUG] Adding bundle org.mockito.mockito-core:5.21.0 (40) : starting
+[DEBUG] Adding bundle org.mockito.mockito-core:5.21.0 (40) : active
+[DEBUG] Adding bundle org.mockito.junit-jupiter:5.21.0 (41) : starting
+[DEBUG] Adding bundle org.mockito.junit-jupiter:5.21.0 (41) : active
+[DEBUG] Adding bundle net.bytebuddy.byte-buddy-agent:1.18.4 (42) : starting
+[DEBUG] Adding bundle net.bytebuddy.byte-buddy-agent:1.18.4 (42) : active
+[DEBUG] Adding bundle org.objenesis:3.5.0 (43) : starting
+[DEBUG] Adding bundle org.objenesis:3.5.0 (43) : active
+[DEBUG] Adding bundle org.osgi.test.assertj.framework:1.3.0 (44) : starting
+[DEBUG] Adding bundle org.osgi.test.assertj.framework:1.3.0 (44) : active
+Dez. 28, 2026 9:24:14 PM org.apache.aries.spifly.BaseActivator log
+INFORMATION: Registered provider aQute.tester.bundle.engine.BundleEngine of service org.junit.platform.engine.TestEngine in bundle biz.aQute.tester.junit-platform
+[DEBUG] Adding bundle biz.aQute.tester.junit-platform:7.4.0.202608180709 (45) : starting
+[DEBUG] Adding bundle biz.aQute.tester.junit-platform:7.4.0.202608180709 (45) : active
+# running in main thread
+# test cases filter set to org.gecko.messaging.tck.LoadTest
+# run unresolved true
+# using /opt/git/osgi.messaging/workspace/org.gecko.messaging.amqp.tck/generated/test-reports/testrun.load, path: /opt/git/osgi.messaging/workspace/org.gecko.messaging.amqp.tck/generated/test-reports/testrun.load
+# automatic testing of all bundles with Test-Cases header
+# Opening BundleTracker for finding test bundles
+# starting queue
+Dez. 28, 2026 9:24:14 PM org.gecko.messaging.core.AbstractMessagingInstance warnPlaintextCredentials
+WARNUNG: Messaging instance tck sends credentials unencrypted to amqp://localhost:15676; use a TLS scheme
+Dez. 28, 2026 9:24:14 PM org.gecko.messaging.core.AbstractMessagingInstance warnPlaintextCredentials
+WARNUNG: Messaging instance tck-cloudevents sends credentials unencrypted to amqp://localhost:15676; use a TLS scheme
+Dez. 28, 2026 9:24:14 PM org.gecko.messaging.core.AbstractMessagingInstance warnPlaintextCredentials
+WARNUNG: Messaging instance tck-ce-binary sends credentials unencrypted to amqp://localhost:15676; use a TLS scheme
+Dez. 28, 2026 9:24:14 PM org.gecko.messaging.core.AbstractMessagingInstance warnPlaintextCredentials
+WARNUNG: Messaging instance tck-load sends credentials unencrypted to amqp://localhost:15676; use a TLS scheme
+Dez. 28, 2026 9:24:14 PM org.gecko.messaging.core.AbstractMessagingInstance warnPlaintextCredentials
+WARNUNG: Messaging instance tck-load-edge sends credentials unencrypted to amqp://localhost:15676; use a TLS scheme
+Dez. 28, 2026 9:24:14 PM org.gecko.messaging.core.AbstractMessagingInstance warnPlaintextCredentials
+WARNUNG: Messaging instance tck-load-high sends credentials unencrypted to amqp://localhost:15676; use a TLS scheme
+# test will run
+# testing request org.junit.platform.launcher.core.DefaultDiscoveryRequest@6b9697ae
+# TestPlan Execution Started: org.junit.platform.launcher.TestPlan@5ddb302
+# Execution Started: Bnd JUnit Platform Bundle Engine - [engine:bnd-bundle-engine]
+# Execution Started: [28] org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]
+# Execution Started: JUnit Jupiter - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]
+# Execution Started: LoadTest - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]
+# Execution Started: aSlowSubscriberAtQos0KeepsTheLatest() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aSlowSubscriberAtQos0KeepsTheLatest()]
+LOAD (osgi.messaging.name=tck-load) aSlowSubscriberAtQos0KeepsTheLatest: 512/2000 received, published in 4997 ms (400/s), consumed in 5167 ms (99/s), latency p50 41 ms, p99 125 ms, max 163 ms, reconnects 0
+Dez. 28, 2026 9:24:23 PM org.junit.jupiter.engine.descriptor.AbstractExtensionContext lambda$createCloseAction$1
+WARNUNG: Type implements CloseableResource but not AutoCloseable: org.osgi.test.junit5.context.BundleContextExtension$CloseableResourceBundleContext
+# Execution Finished: aSlowSubscriberAtQos0KeepsTheLatest() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aSlowSubscriberAtQos0KeepsTheLatest()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: requestsWithOneResponse() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:requestsWithOneResponse()]
+LOAD (osgi.messaging.name=tck-load) requestsWithOneResponse: 8000/8000 answered by 8 requesters in 30862 ms (259/s), latency p50 4.70 ms, p99 88.13 ms, max 128.27 ms, reconnects 0
+# Execution Finished: requestsWithOneResponse() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:requestsWithOneResponse()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: aSessionThatEchoes() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aSessionThatEchoes()]
+LOAD (osgi.messaging.name=tck-load) aSessionThatEchoes: 5000/5000 echoed in 571 ms (8747/s), latency p50 6.85 ms, p99 19.41 ms, max 45.32 ms, reconnects 0
+# Execution Finished: aSessionThatEchoes() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aSessionThatEchoes()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: aVideoStreamWithCommands() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aVideoStreamWithCommands()]
+LOAD (osgi.messaging.name=tck-load) aVideoStreamWithCommands: 129/250 frames shown, 100 commands, command latency p50 20 ms, p99 40 ms, max 41 ms
+# Execution Finished: aVideoStreamWithCommands() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aVideoStreamWithCommands()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: sustainedLoadAboveTheSubscriberIsThrottled() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:sustainedLoadAboveTheSubscriberIsThrottled()]
+LOAD (osgi.messaging.name=tck-load) sustainedLoadAboveTheSubscriberIsThrottled: 1200/1200 received, published in 6002 ms (200/s), consumed in 9767 ms (123/s), latency p50 1890 ms, p99 3729 ms, max 3766 ms, reconnects 0
+# Execution Finished: sustainedLoadAboveTheSubscriberIsThrottled() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:sustainedLoadAboveTheSubscriberIsThrottled()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: aStreamPublishedAtFullSpeedStaysWithinTheWindow() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aStreamPublishedAtFullSpeedStaysWithinTheWindow()]
+LOAD (osgi.messaging.name=tck-load) aStreamPublishedAtFullSpeedStaysWithinTheWindow: 3000/3000 received, published in 208 ms (14388/s), consumed in 205 ms (14567/s), latency p50 3 ms, p99 8 ms, max 42 ms, reconnects 0
+# Execution Finished: aStreamPublishedAtFullSpeedStaysWithinTheWindow() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aStreamPublishedAtFullSpeedStaysWithinTheWindow()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: sustainedLoadTheSubscriberKeepsUpWith() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:sustainedLoadTheSubscriberKeepsUpWith()]
+LOAD (osgi.messaging.name=tck-load) sustainedLoadTheSubscriberKeepsUpWith: 2500/2500 received, published in 5033 ms (497/s), consumed in 5030 ms (497/s), latency p50 21 ms, p99 41 ms, max 46 ms, reconnects 0
+# Execution Finished: sustainedLoadTheSubscriberKeepsUpWith() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:sustainedLoadTheSubscriberKeepsUpWith()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: aStalledSubscriberDoesNotBlockTheConnection() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aStalledSubscriberDoesNotBlockTheConnection()]
+LOAD (osgi.messaging.name=tck-load) aStalledSubscriberDoesNotBlockTheConnection: 800/800 received, published in 8031 ms (100/s), consumed in 12069 ms (66/s), latency p50 6834 ms, p99 9937 ms, max 10000 ms, reconnects 0
+# Execution Finished: aStalledSubscriberDoesNotBlockTheConnection() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aStalledSubscriberDoesNotBlockTheConnection()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: burstIsAbsorbed() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:burstIsAbsorbed()]
+LOAD (osgi.messaging.name=tck-load) burstIsAbsorbed: 500/500 received, published in 41 ms (12022/s), consumed in 1070 ms (467/s), latency p50 513 ms, p99 1021 ms, max 1031 ms, reconnects 0
+# Execution Finished: burstIsAbsorbed() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:burstIsAbsorbed()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: requestsWithAStreamOfResponses() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:requestsWithAStreamOfResponses()]
+LOAD (osgi.messaging.name=tck-load) requestsWithAStreamOfResponses: 200/200 streams of 100 responses by 4 requesters in 1133 ms (17644 responses/s), stream p50 8.67 ms, max 139.65 ms, reconnects 0
+# Execution Finished: requestsWithAStreamOfResponses() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:requestsWithAStreamOfResponses()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Finished: LoadTest - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Finished: JUnit Jupiter - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT]/[sub-engine:junit-jupiter] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Finished: [28] org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282009-SNAPSHOT] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Finished: Bnd JUnit Platform Bundle Engine - [engine:bnd-bundle-engine] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# TestPlan Execution Finished: org.junit.platform.launcher.TestPlan@5ddb302
+# 
+Test run finished after 78788 ms
+[         4 containers found      ]
+[         0 containers skipped    ]
+[         4 containers started    ]
+[         0 containers aborted    ]
+[         4 containers successful ]
+[         0 containers failed     ]
+[        10 tests found           ]
+[         0 tests skipped         ]
+[        10 tests started         ]
+[         0 tests aborted         ]
+[        10 tests successful      ]
+[         0 tests failed          ]
+
+
+# test ran
+# queue []

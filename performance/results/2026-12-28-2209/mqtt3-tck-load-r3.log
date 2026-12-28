@@ -1,0 +1,398 @@
+[DEBUG] Services updated for configurator: [[org.osgi.service.cm.ConfigurationAdmin]] - null
+[DEBUG] Starting new configurator
+[DEBUG] Adding bundle org.apache.felix.framework:7.0.5 (0) : active
+[DEBUG] Adding bundle assertj-core:3.27.7 (1) : active
+[DEBUG] Adding bundle com.grack.nanojson:1.10.0 (2) : active
+[DEBUG] Adding bundle junit-jupiter-api:5.14.2 (3) : active
+[DEBUG] Adding bundle junit-jupiter-engine:5.14.2 (4) : active
+[DEBUG] Adding bundle junit-jupiter-params:5.14.2 (5) : active
+[DEBUG] Adding bundle junit-platform-commons:1.14.2 (6) : active
+[DEBUG] Adding bundle junit-platform-engine:1.14.2 (7) : active
+[DEBUG] Adding bundle junit-platform-launcher:1.14.2 (8) : active
+[DEBUG] Adding bundle net.bytebuddy.byte-buddy:1.18.4 (9) : active
+[DEBUG] Adding bundle org.apache.felix.cm.json:2.0.6 (11) : active
+[DEBUG] Adding bundle org.apache.felix.configadmin:1.9.26 (12) : active
+[DEBUG] Adding bundle org.apache.felix.configurator:1.0.18 (13) : starting
+[DEBUG] Started services listener for configurator.
+[DEBUG] Adding bundle org.apache.felix.configurator:1.0.18 (13) : active
+[DEBUG] Adding bundle org.apache.felix.scr:2.2.12 (14) : starting
+[DEBUG] Adding bundle org.apache.felix.scr:2.2.12 (14) : active
+[DEBUG] Adding bundle org.eclipse.paho.client.mqttv3:1.3.0 (15) : starting
+[DEBUG] Adding bundle org.eclipse.paho.client.mqttv3:1.3.0 (15) : active
+[DEBUG] Adding bundle org.eclipse.parsson.jakarta.json:1.1.7 (16) : starting
+[DEBUG] Adding bundle org.eclipse.parsson.jakarta.json:1.1.7 (16) : active
+[DEBUG] Adding bundle org.gecko.messaging.api:2.0.0.202612282039-SNAPSHOT (17) : starting
+[DEBUG] Adding bundle org.gecko.messaging.api:2.0.0.202612282039-SNAPSHOT (17) : active
+[DEBUG] Adding bundle org.gecko.messaging.core:2.0.0.202612282109-SNAPSHOT (18) : starting
+[DEBUG] Adding bundle org.gecko.messaging.core:2.0.0.202612282109-SNAPSHOT (18) : active
+[DEBUG] Adding bundle org.gecko.messaging.mqtt3:2.0.0.202612282113-SNAPSHOT (19) : starting
+[DEBUG] Adding bundle org.gecko.messaging.mqtt3:2.0.0.202612282113-SNAPSHOT (19) : active
+[DEBUG] Adding bundle org.gecko.messaging.mqtt3.tck:2.0.0.202612282113-SNAPSHOT (20) : starting
+[DEBUG] Adding bundle org.gecko.messaging.mqtt3.tck:2.0.0.202612282113-SNAPSHOT (20) : active
+[DEBUG] Adding bundle org.gecko.messaging.tck:2.0.0.202612282039-SNAPSHOT (21) : starting
+[DEBUG] Adding bundle org.gecko.messaging.tck:2.0.0.202612282039-SNAPSHOT (21) : active
+[DEBUG] Adding bundle org.opentest4j:1.3.0 (22) : starting
+[DEBUG] Adding bundle org.opentest4j:1.3.0 (22) : active
+[DEBUG] Adding bundle org.osgi.service.component:1.5.1.202212101352 (23) : starting
+[DEBUG] Adding bundle org.osgi.service.component:1.5.1.202212101352 (23) : active
+[DEBUG] Adding bundle org.osgi.test.common:1.3.0 (24) : starting
+[DEBUG] Adding bundle org.osgi.test.common:1.3.0 (24) : active
+[DEBUG] Adding bundle org.osgi.test.junit5:1.3.0 (25) : starting
+[DEBUG] Adding bundle org.osgi.test.junit5:1.3.0 (25) : active
+[DEBUG] Adding bundle org.osgi.util.converter:1.0.9.202202082230 (26) : starting
+[DEBUG] Adding bundle org.osgi.util.converter:1.0.9.202202082230 (26) : active
+[DEBUG] Adding bundle org.osgi.util.function:1.2.0.202606290759 (27) : starting
+[DEBUG] Adding bundle org.osgi.util.function:1.2.0.202606290759 (27) : active
+[DEBUG] Adding bundle org.osgi.util.promise:1.3.0.202212101352 (28) : starting
+[DEBUG] Adding bundle org.osgi.util.promise:1.3.0.202212101352 (28) : active
+[DEBUG] Adding bundle org.osgi.util.pushstream:1.1.0.202212101352 (29) : starting
+[DEBUG] Adding bundle org.osgi.util.pushstream:1.1.0.202212101352 (29) : active
+[DEBUG] Adding bundle org.apiguardian.api:1.1.2 (30) : starting
+[DEBUG] Adding bundle org.apiguardian.api:1.1.2 (30) : active
+[DEBUG] Adding bundle org.mockito.mockito-core:5.21.0 (31) : starting
+[DEBUG] Adding bundle org.mockito.mockito-core:5.21.0 (31) : active
+[DEBUG] Adding bundle org.mockito.junit-jupiter:5.21.0 (32) : starting
+[DEBUG] Adding bundle org.mockito.junit-jupiter:5.21.0 (32) : active
+[DEBUG] Adding bundle net.bytebuddy.byte-buddy-agent:1.18.4 (33) : starting
+[DEBUG] Adding bundle net.bytebuddy.byte-buddy-agent:1.18.4 (33) : active
+[DEBUG] Adding bundle org.objenesis:3.5.0 (34) : starting
+[DEBUG] Adding bundle org.objenesis:3.5.0 (34) : active
+[DEBUG] Adding bundle org.osgi.test.assertj.framework:1.3.0 (35) : starting
+[DEBUG] Adding bundle org.osgi.test.assertj.framework:1.3.0 (35) : active
+Dez. 28, 2026 10:33:45 PM org.apache.aries.spifly.BaseActivator log
+INFORMATION: Registered provider aQute.tester.bundle.engine.BundleEngine of service org.junit.platform.engine.TestEngine in bundle biz.aQute.tester.junit-platform
+[DEBUG] Adding bundle biz.aQute.tester.junit-platform:7.4.0.202608180709 (36) : starting
+[DEBUG] Adding bundle biz.aQute.tester.junit-platform:7.4.0.202608180709 (36) : active
+# running in main thread
+# test cases filter set to org.gecko.messaging.tck.LoadTest
+# run unresolved true
+# using /opt/git/osgi.messaging/workspace/org.gecko.messaging.mqtt3.tck/generated/test-reports/testrun.load, path: /opt/git/osgi.messaging/workspace/org.gecko.messaging.mqtt3.tck/generated/test-reports/testrun.load
+# automatic testing of all bundles with Test-Cases header
+# Opening BundleTracker for finding test bundles
+# starting queue
+# test will run
+# testing request org.junit.platform.launcher.core.DefaultDiscoveryRequest@ee96866
+# TestPlan Execution Started: org.junit.platform.launcher.TestPlan@152e7703
+# Execution Started: Bnd JUnit Platform Bundle Engine - [engine:bnd-bundle-engine]
+# Execution Started: [21] org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]
+# Execution Started: JUnit Jupiter - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]
+# Execution Started: LoadTest - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]
+# Execution Started: aSlowSubscriberAtQos0KeepsTheLatest() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aSlowSubscriberAtQos0KeepsTheLatest()]
+LOAD (osgi.messaging.name=tck-load) aSlowSubscriberAtQos0KeepsTheLatest: 512/2000 received, published in 4997 ms (400/s), consumed in 5171 ms (99/s), latency p50 39 ms, p99 128 ms, max 167 ms, reconnects 0
+Dez. 28, 2026 10:33:54 PM org.junit.jupiter.engine.descriptor.AbstractExtensionContext lambda$createCloseAction$1
+WARNUNG: Type implements CloseableResource but not AutoCloseable: org.osgi.test.junit5.context.BundleContextExtension$CloseableResourceBundleContext
+# Execution Finished: aSlowSubscriberAtQos0KeepsTheLatest() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aSlowSubscriberAtQos0KeepsTheLatest()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: requestsWithOneResponse() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:requestsWithOneResponse()]
+# 
+org.opentest4j.TestAbortedException: Assumption failed: needs the reply-to whiteboard
+	at org.junit.jupiter.api.Assumptions.throwAssumptionFailed(Assumptions.java:321)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:120)
+	at org.gecko.messaging.tck.LoadTest.requestsWithOneResponse(LoadTest.java:167)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at aQute.tester.bundle.engine.BundleDescriptor.executeChild(BundleDescriptor.java:46)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$executeBundle$7(BundleEngine.java:120)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.executeBundle(BundleEngine.java:120)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$execute$5(BundleEngine.java:100)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.execute(BundleEngine.java:100)
+# Execution Finished: requestsWithOneResponse() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:requestsWithOneResponse()] - TestExecutionResult [status = ABORTED, throwable = org.opentest4j.TestAbortedException: Assumption failed: needs the reply-to whiteboard]
+org.opentest4j.TestAbortedException: Assumption failed: needs the reply-to whiteboard
+	at org.junit.jupiter.api.Assumptions.throwAssumptionFailed(Assumptions.java:321)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:120)
+	at org.gecko.messaging.tck.LoadTest.requestsWithOneResponse(LoadTest.java:167)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at aQute.tester.bundle.engine.BundleDescriptor.executeChild(BundleDescriptor.java:46)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$executeBundle$7(BundleEngine.java:120)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.executeBundle(BundleEngine.java:120)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$execute$5(BundleEngine.java:100)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.execute(BundleEngine.java:100)
+# Execution Started: aSessionThatEchoes() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aSessionThatEchoes()]
+# 
+org.opentest4j.TestAbortedException: Assumption failed: needs duplex sessions
+	at org.junit.jupiter.api.Assumptions.throwAssumptionFailed(Assumptions.java:321)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:120)
+	at org.gecko.messaging.tck.LoadTest.aSessionThatEchoes(LoadTest.java:272)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at aQute.tester.bundle.engine.BundleDescriptor.executeChild(BundleDescriptor.java:46)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$executeBundle$7(BundleEngine.java:120)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.executeBundle(BundleEngine.java:120)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$execute$5(BundleEngine.java:100)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.execute(BundleEngine.java:100)
+# Execution Finished: aSessionThatEchoes() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aSessionThatEchoes()] - TestExecutionResult [status = ABORTED, throwable = org.opentest4j.TestAbortedException: Assumption failed: needs duplex sessions]
+org.opentest4j.TestAbortedException: Assumption failed: needs duplex sessions
+	at org.junit.jupiter.api.Assumptions.throwAssumptionFailed(Assumptions.java:321)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:120)
+	at org.gecko.messaging.tck.LoadTest.aSessionThatEchoes(LoadTest.java:272)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at aQute.tester.bundle.engine.BundleDescriptor.executeChild(BundleDescriptor.java:46)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$executeBundle$7(BundleEngine.java:120)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.executeBundle(BundleEngine.java:120)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$execute$5(BundleEngine.java:100)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.execute(BundleEngine.java:100)
+# Execution Started: aVideoStreamWithCommands() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aVideoStreamWithCommands()]
+# 
+org.opentest4j.TestAbortedException: Assumption failed: needs duplex sessions
+	at org.junit.jupiter.api.Assumptions.throwAssumptionFailed(Assumptions.java:321)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:120)
+	at org.gecko.messaging.tck.LoadTest.aVideoStreamWithCommands(LoadTest.java:485)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at aQute.tester.bundle.engine.BundleDescriptor.executeChild(BundleDescriptor.java:46)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$executeBundle$7(BundleEngine.java:120)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.executeBundle(BundleEngine.java:120)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$execute$5(BundleEngine.java:100)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.execute(BundleEngine.java:100)
+# Execution Finished: aVideoStreamWithCommands() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aVideoStreamWithCommands()] - TestExecutionResult [status = ABORTED, throwable = org.opentest4j.TestAbortedException: Assumption failed: needs duplex sessions]
+org.opentest4j.TestAbortedException: Assumption failed: needs duplex sessions
+	at org.junit.jupiter.api.Assumptions.throwAssumptionFailed(Assumptions.java:321)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:120)
+	at org.gecko.messaging.tck.LoadTest.aVideoStreamWithCommands(LoadTest.java:485)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at aQute.tester.bundle.engine.BundleDescriptor.executeChild(BundleDescriptor.java:46)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$executeBundle$7(BundleEngine.java:120)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.executeBundle(BundleEngine.java:120)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$execute$5(BundleEngine.java:100)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.execute(BundleEngine.java:100)
+# Execution Started: sustainedLoadAboveTheSubscriberIsThrottled() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:sustainedLoadAboveTheSubscriberIsThrottled()]
+LOAD (osgi.messaging.name=tck-load) sustainedLoadAboveTheSubscriberIsThrottled: 1200/1200 received, published in 5996 ms (200/s), consumed in 9779 ms (123/s), latency p50 1890 ms, p99 3740 ms, max 3778 ms, reconnects 0
+# Execution Finished: sustainedLoadAboveTheSubscriberIsThrottled() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:sustainedLoadAboveTheSubscriberIsThrottled()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: aStreamPublishedAtFullSpeedStaysWithinTheWindow() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aStreamPublishedAtFullSpeedStaysWithinTheWindow()]
+LOAD (osgi.messaging.name=tck-load) aStreamPublishedAtFullSpeedStaysWithinTheWindow: 3000/3000 received, published in 297 ms (10091/s), consumed in 291 ms (10296/s), latency p50 4 ms, p99 48 ms, max 51 ms, reconnects 0
+# Execution Finished: aStreamPublishedAtFullSpeedStaysWithinTheWindow() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aStreamPublishedAtFullSpeedStaysWithinTheWindow()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: sustainedLoadTheSubscriberKeepsUpWith() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:sustainedLoadTheSubscriberKeepsUpWith()]
+LOAD (osgi.messaging.name=tck-load) sustainedLoadTheSubscriberKeepsUpWith: 2500/2500 received, published in 5037 ms (496/s), consumed in 5035 ms (496/s), latency p50 21 ms, p99 41 ms, max 44 ms, reconnects 0
+# Execution Finished: sustainedLoadTheSubscriberKeepsUpWith() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:sustainedLoadTheSubscriberKeepsUpWith()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: aStalledSubscriberDoesNotBlockTheConnection() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aStalledSubscriberDoesNotBlockTheConnection()]
+LOAD (osgi.messaging.name=tck-load) aStalledSubscriberDoesNotBlockTheConnection: 800/800 received, published in 8032 ms (100/s), consumed in 12097 ms (66/s), latency p50 6866 ms, p99 9971 ms, max 10034 ms, reconnects 0
+# Execution Finished: aStalledSubscriberDoesNotBlockTheConnection() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:aStalledSubscriberDoesNotBlockTheConnection()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: burstIsAbsorbed() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:burstIsAbsorbed()]
+LOAD (osgi.messaging.name=tck-load) burstIsAbsorbed: 500/500 received, published in 32 ms (15478/s), consumed in 1057 ms (473/s), latency p50 515 ms, p99 1020 ms, max 1030 ms, reconnects 0
+# Execution Finished: burstIsAbsorbed() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:burstIsAbsorbed()] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Started: requestsWithAStreamOfResponses() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:requestsWithAStreamOfResponses()]
+# 
+org.opentest4j.TestAbortedException: Assumption failed: needs reply-to-many handlers
+	at org.junit.jupiter.api.Assumptions.throwAssumptionFailed(Assumptions.java:321)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:120)
+	at org.gecko.messaging.tck.LoadTest.requestsWithAStreamOfResponses(LoadTest.java:216)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at aQute.tester.bundle.engine.BundleDescriptor.executeChild(BundleDescriptor.java:46)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$executeBundle$7(BundleEngine.java:120)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.executeBundle(BundleEngine.java:120)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$execute$5(BundleEngine.java:100)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.execute(BundleEngine.java:100)
+# Execution Finished: requestsWithAStreamOfResponses() - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest]/[method:requestsWithAStreamOfResponses()] - TestExecutionResult [status = ABORTED, throwable = org.opentest4j.TestAbortedException: Assumption failed: needs reply-to-many handlers]
+org.opentest4j.TestAbortedException: Assumption failed: needs reply-to-many handlers
+	at org.junit.jupiter.api.Assumptions.throwAssumptionFailed(Assumptions.java:321)
+	at org.junit.jupiter.api.Assumptions.assumeTrue(Assumptions.java:120)
+	at org.gecko.messaging.tck.LoadTest.requestsWithAStreamOfResponses(LoadTest.java:216)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at java.base/java.util.ArrayList.forEach(ArrayList.java:1596)
+	at aQute.tester.bundle.engine.BundleDescriptor.executeChild(BundleDescriptor.java:46)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$executeBundle$7(BundleEngine.java:120)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.executeBundle(BundleEngine.java:120)
+	at aQute.tester.bundle.engine.BundleEngine.lambda$execute$5(BundleEngine.java:100)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.accept(ForEachOps.java:184)
+	at java.base/java.util.stream.ReferencePipeline$3$1.accept(ReferencePipeline.java:197)
+	at java.base/java.util.stream.ReferencePipeline$2$1.accept(ReferencePipeline.java:179)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.AbstractPipeline.copyInto(AbstractPipeline.java:509)
+	at java.base/java.util.stream.AbstractPipeline.wrapAndCopyInto(AbstractPipeline.java:499)
+	at java.base/java.util.stream.ForEachOps$ForEachOp.evaluateSequential(ForEachOps.java:151)
+	at java.base/java.util.stream.ForEachOps$ForEachOp$OfRef.evaluateSequential(ForEachOps.java:174)
+	at java.base/java.util.stream.AbstractPipeline.evaluate(AbstractPipeline.java:234)
+	at java.base/java.util.stream.ReferencePipeline.forEach(ReferencePipeline.java:596)
+	at aQute.tester.bundle.engine.BundleEngine.execute(BundleEngine.java:100)
+# Execution Finished: LoadTest - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter]/[class:org.gecko.messaging.tck.LoadTest] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Finished: JUnit Jupiter - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT]/[sub-engine:junit-jupiter] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Finished: [21] org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT - [engine:bnd-bundle-engine]/[bundle:org.gecko.messaging.tck;2.0.0.202612282039-SNAPSHOT] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# Execution Finished: Bnd JUnit Platform Bundle Engine - [engine:bnd-bundle-engine] - TestExecutionResult [status = SUCCESSFUL, throwable = null]
+# TestPlan Execution Finished: org.junit.platform.launcher.TestPlan@152e7703
+# 
+Test run finished after 39440 ms
+[         4 containers found      ]
+[         0 containers skipped    ]
+[         4 containers started    ]
+[         0 containers aborted    ]
+[         4 containers successful ]
+[         0 containers failed     ]
+[        10 tests found           ]
+[         0 tests skipped         ]
+[        10 tests started         ]
+[         4 tests aborted         ]
+[         6 tests successful      ]
+[         0 tests failed          ]
+
+
+# test ran
+# queue []
