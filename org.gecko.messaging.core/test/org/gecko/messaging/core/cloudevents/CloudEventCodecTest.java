@@ -169,4 +169,35 @@ class CloudEventCodecTest {
 		assertThat(new String(envelope, UTF_8)).contains("\"n\":1.5");
 	}
 
+	private static final String MIN = "\"specversion\":\"1.0\",\"id\":\"1\",\"source\":\"s\",\"type\":\"t\"";
+
+	/** Remote input: what is no CloudEvent by its types is refused, and no JSON key becomes a header. */
+	@Test
+	void anEnvelopeIsCheckedForTypesAndNames() {
+		for (String wrong : new String[] {
+				"{\"specversion\":1.0,\"id\":\"1\",\"source\":\"s\",\"type\":\"t\"}",
+				"{" + MIN + ",\"replyto\":{\"a\":\"b\"}}",
+				"{" + MIN + ",\"correlationid\":7}",
+				"{\"specversion\":\"1.0\",\"id\":[1],\"source\":\"s\",\"type\":\"t\"}",
+				"{" + MIN + ",\"replyto\":\"a\\u000ab\"}",
+				"{" + MIN + ",\"subject\":\"a\\u0000b\"}",
+				"{" + MIN + ",\"myext\":\"a\\nb\"}",
+				"{" + MIN + ",\"data\":\"x\",\"data_base64\":\"eA==\"}",
+				"{" + MIN + ",\"data_base64\":\"not base64!\"}",
+				"{" + MIN + ",\"data_base64\":5}" }) {
+			assertThatThrownBy(() -> CloudEventCodec.fromStructured(wrong.getBytes(UTF_8))).as(wrong)
+					.isInstanceOf(MessagingException.class);
+		}
+		CloudEventCodec.Structured ok = CloudEventCodec
+				.fromStructured(("{" + MIN + ",\"myext\":\"v\",\"My-Key\":\"x\",\"\":\"y\"}").getBytes(UTF_8));
+		assertThat(ok.cloudEvent().getExtensions()).containsOnlyKeys("myext");
+	}
+
+	@Test
+	void binaryHeadersOfAnotherSpecversionAreRefused() {
+		assertThatThrownBy(() -> CloudEventCodec
+				.fromBinaryHeaders(Map.of("ce-specversion", "0.3", "ce-id", "1", "ce-source", "s", "ce-type", "t"), "ce-"))
+				.isInstanceOf(MessagingException.class);
+	}
+
 }
