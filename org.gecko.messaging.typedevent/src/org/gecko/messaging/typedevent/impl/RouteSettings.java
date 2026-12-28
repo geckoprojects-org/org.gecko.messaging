@@ -39,6 +39,8 @@ final class RouteSettings {
 		this.topic = required(props, TOPIC);
 		this.channel = required(props, CHANNEL);
 		this.type = required(props, CLOUDEVENT_TYPE);
+		// without it the route would bind to any instance, a public broker included
+		required(props, MESSAGING_TARGET);
 		if (!topic.matches("[\\w-]+(/[\\w-]+)*")) {
 			// the token grammar of typed event topics, and no wildcard
 			throw new IllegalArgumentException("Invalid typed event topic " + topic + ", wildcards are not allowed");

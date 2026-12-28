@@ -37,7 +37,6 @@ import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Reference;
 import org.osgi.service.typedevent.TypedEventBus;
 import org.osgi.service.typedevent.TypedEventPublisher;
-import org.osgi.util.pushstream.PushStream;
 
 /**
  * An inbound route: subscribes to a channel and delivers what arrives as untyped events on a
@@ -59,7 +58,7 @@ public final class InboundRoute implements TypedEventRoute {
 	private TypedEventPublisher<Object> publisher;
 	private RouteSettings settings;
 	private Drops drops;
-	private PushStream<Message> stream;
+	private InboundStream stream;
 	private ServiceRegistration<TypedEventRoute> registration;
 
 	@Reference(name = "messaging")
@@ -74,15 +73,8 @@ public final class InboundRoute implements TypedEventRoute {
 		Routes.requireCloudEvents(instance);
 		this.publisher = bus.createPublisher(settings.topic);
 		this.drops = new Drops("Inbound route " + settings.channel + " -> " + settings.topic);
-		this.stream = subscription.subscribe(settings.channel);
-		stream.forEach(m -> {
-			try {
-				receive(m);
-			} catch (RuntimeException e) {
-				// remote input must not end the subscription
-				drops.drop("not delivered (" + e.getClass().getSimpleName() + ")");
-			}
-		});
+		this.stream = new InboundStream(subscription, settings.channel, this::receive, drops);
+		stream.open();
 		Hashtable<String, Object> props = Routes.serviceProperties(properties);
 		props.put(DIRECTION, DIRECTION_IN);
 		this.registration = context.registerService(TypedEventRoute.class, this, props);
