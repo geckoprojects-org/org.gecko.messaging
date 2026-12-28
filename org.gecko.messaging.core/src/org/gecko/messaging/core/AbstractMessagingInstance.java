@@ -1645,11 +1645,13 @@ public abstract class AbstractMessagingInstance {
 			} finally {
 				h.deliveryLock.unlock();
 			}
-			if (!h.sink().takesItself()) {
-				AcknowledgeSupport ack = AcknowledgeSupport.of(message);
-				if (ack != null) {
-					ack.taken();
-				}
+			AcknowledgeSupport ack = AcknowledgeSupport.of(message);
+			if (ack != null && h.isClosed()) {
+				// the subscription closed while this message was on its way into it: the close has
+				// gone through the open ones already and did not see this one
+				ack.abandoned();
+			} else if (ack != null && !h.sink().takesItself()) {
+				ack.taken();
 			}
 			if (r < 0) {
 				closeSubscription(h, null);
