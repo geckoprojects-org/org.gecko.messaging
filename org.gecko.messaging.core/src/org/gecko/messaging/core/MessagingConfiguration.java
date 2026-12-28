@@ -144,6 +144,10 @@ public final class MessagingConfiguration {
 				throw new MessagingException("'" + key + "' must be true or false, not " + v);
 			}
 		}
+		String failures = string("streamPublishFailures", null);
+		if (failures != null && !List.of("stop", "continue").contains(failures.trim().toLowerCase(Locale.ROOT))) {
+			throw new MessagingException("'streamPublishFailures' must be stop or continue, not " + failures);
+		}
 		String policy = string("queuePolicy", null);
 		if (policy != null && !List.of("BLOCK", "DISCARD_OLDEST", "FAIL").contains(policy.trim().toUpperCase(Locale.ROOT))) {
 			throw new MessagingException("'queuePolicy' must be BLOCK, DISCARD_OLDEST or FAIL, not " + policy);

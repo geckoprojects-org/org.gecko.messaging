@@ -1250,7 +1250,7 @@ public abstract class AbstractMessagingInstance {
 			return promises.failed(new MessagingException("streamPublishFailures must be stop or continue, not " + streamFailures()));
 		}
 		StreamPublish publish = new StreamPublish(this, context, streamFailures(),
-				config.bool("streamPublishAwaitConnection", false), promises.deferred());
+				config.bool("streamPublishAwaitConnection", false), promises.deferred(), messages::close);
 		messages.forEachEvent(publish);
 		return publish.promise();
 	}

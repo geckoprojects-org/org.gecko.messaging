@@ -176,6 +176,7 @@ activation and not the first call that needs it: `connectTimeout`, `replyTimeout
 `bufferBytes`, `publishWindow`, `publishAwaitMessages`, `publishAwaitBytes`, `sessionLease`,
 `minSessionLease`, `maxSessionLease` at least 1; `publishAwaitConnection`, `maxSessions` at least 0;
 `workerThreads` a number from 1 or `virtual`; `queuePolicy` one of its three names;
+`streamPublishFailures` `stop` or `continue`;
 `cloudEvents.acceptPlain`, `streamPublishAwaitConnection` `true` or `false`. Names of values are
 read without regard to case, in every locale. An entry of `replyToAllowed` or
 `sessionChannelAllowed` that is empty counts as not given; without any entry the default applies.

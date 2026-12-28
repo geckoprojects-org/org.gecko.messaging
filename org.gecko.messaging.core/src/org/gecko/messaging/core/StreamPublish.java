@@ -63,13 +63,17 @@ final class StreamPublish implements PushEventConsumer<Message> {
 	 * @param result resolved with the number of messages handed over
 	 */
 	StreamPublish(AbstractMessagingInstance instance, MessageContext context, String failures, boolean awaitConnection,
-			Deferred<Long> result) {
+			Deferred<Long> result, Runnable closeSource) {
+		this.closeSource = closeSource;
 		this.instance = instance;
 		this.context = context;
 		this.skipFailures = "continue".equals(failures);
 		this.awaitConnection = awaitConnection;
 		this.result = result;
 	}
+
+	/** Closes the stream the messages come from. */
+	private final Runnable closeSource;
 
 	/** @return the promise of the whole stream */
 	Promise<Long> promise() {
@@ -127,6 +131,14 @@ final class StreamPublish implements PushEventConsumer<Message> {
 			instance.streamPublishFailed();
 		} else if (f != null) {
 			fail(f);
+			// the failure came after the message was taken: the source would learn of it only
+			// with its next message, which then is taken and not published, and a source that
+			// has none stays open
+			try {
+				closeSource.run();
+			} catch (RuntimeException e) {
+				// closed already
+			}
 		} else {
 			handedOver.incrementAndGet();
 		}
