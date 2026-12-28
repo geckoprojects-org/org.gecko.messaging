@@ -156,7 +156,13 @@ public final class SseInstance extends AbstractMessagingInstance {
 	private void heartbeat() {
 		for (Set<SseClient> set : clients.values()) {
 			for (SseClient c : set) {
-				c.heartbeat(heartbeatNanos);
+				// a periodic task that throws once never runs again: one client must not end the
+				// heartbeats of all
+				try {
+					c.heartbeat(heartbeatNanos);
+				} catch (RuntimeException e) {
+					LOG.log(Level.FINE, "SSE heartbeat failed", e);
+				}
 			}
 		}
 	}
@@ -171,6 +177,14 @@ public final class SseInstance extends AbstractMessagingInstance {
 
 	@Override
 	protected void doClose() {
+		closeStreams();
+	}
+
+	/**
+	 * Ends every open stream. A client that still wants its stream asks again, as an
+	 * {@code EventSource} does by itself, and is authorized anew.
+	 */
+	void closeStreams() {
 		for (Set<SseClient> set : clients.values()) {
 			for (SseClient c : List.copyOf(set)) {
 				c.close();

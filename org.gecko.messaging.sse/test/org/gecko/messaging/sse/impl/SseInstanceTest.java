@@ -71,6 +71,19 @@ class SseInstanceTest {
 		}
 	}
 
+	@Test
+	void theStreamsEndWhenToldSo() throws Exception {
+		SseInstance instance = new SseInstance(new MessagingConfiguration(
+				Map.of(MESSAGING_NAME_PROPERTY, "sse", "cloudEvents", "structured", "maxConnections", (long) MAX)));
+		for (int i = 0; i < 3; i++) {
+			assertThat(instance.reserve()).isTrue();
+			instance.add(new SseClient("c" + i, context(), 4, instance::remove));
+		}
+		assertThat(instance.openStreams()).isEqualTo(3);
+		instance.closeStreams();
+		assertThat(instance.openStreams()).isZero();
+	}
+
 	private static AsyncContext context() {
 		ServletOutputStream out = new ServletOutputStream() {
 			@Override

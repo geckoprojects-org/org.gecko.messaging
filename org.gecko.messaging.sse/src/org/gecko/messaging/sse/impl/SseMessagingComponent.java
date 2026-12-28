@@ -51,11 +51,35 @@ public class SseMessagingComponent {
 
 	private static final Logger LOG = Logger.getLogger(SseMessagingComponent.class.getName());
 
-	@Reference(name = "authorizer", cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC,
-			policyOption = ReferencePolicyOption.GREEDY)
 	private volatile SseAuthorizer authorizer;
+	private volatile SseInstance instance;
+	/** The streams were allowed by the authorizer, not by a gateway in front. */
+	private volatile boolean authorized;
 
-	private SseInstance instance;
+	@Reference(name = "authorizer", cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC,
+			policyOption = ReferencePolicyOption.GREEDY, unbind = "unsetAuthorizer")
+	void setAuthorizer(SseAuthorizer a) {
+		authorizer = a;
+		authorizerChanged();
+	}
+
+	void unsetAuthorizer(SseAuthorizer a) {
+		if (authorizer == a) {
+			authorizer = null;
+		}
+		authorizerChanged();
+	}
+
+	/**
+	 * The open streams were allowed by an authorizer that is gone or replaced: they end, and
+	 * what a client asks for again is decided by the one there now, or refused without one.
+	 */
+	private void authorizerChanged() {
+		SseInstance i = instance;
+		if (i != null && authorized) {
+			i.closeStreams();
+		}
+	}
 	private ServiceRegistration<Servlet> servlet;
 
 	@Activate
@@ -77,8 +101,10 @@ public class SseMessagingComponent {
 		} else {
 			throw new MessagingException(AUTHORIZATION + " must be " + AUTHORIZATION_AUTHORIZER + " or " + AUTHORIZATION_GATEWAY);
 		}
-		instance = new SseInstance(new MessagingConfiguration(props));
+		SseInstance instance = new SseInstance(new MessagingConfiguration(props));
 		instance.start(context);
+		this.instance = instance;
+		this.authorized = !gateway;
 		if (gateway) {
 			LOG.warning(() -> "SSE instance " + instance.getName() + " checks no authorization (authorization=gateway): its HTTP runtime "
 					+ "must be reachable through the gateway only");

@@ -1552,7 +1552,7 @@ HTTP runtime's idle timeout.
 
 | Value | Behaviour |
 |---|---|
-| `authorizer` (default) | every request is decided by an `SseAuthorizer` service (`authorize(instance, channel, request)`), selected with `authorizer.target`; none bound: `503`; refused or failed: `403` |
+| `authorizer` (default) | every request is decided by an `SseAuthorizer` service (`authorize(instance, channel, request)`), selected with `authorizer.target`; none bound: `503`; refused or failed: `403`. A stream is decided when it opens; when the authorizer goes or another takes its place, the open streams end, and a client that asks again (an `EventSource` does by itself) is decided anew. An authorizer whose decisions run out with time (a token that expires) ends such streams itself, by going and coming back, or keeps the lifetime of its tokens short |
 | `gateway` | the instance checks nothing and trusts the gateway in front of it; logged as warning at start. The HTTP runtime must be reachable through the gateway only (e.g. bound to `localhost`) |
 
 | Key | Default | Meaning |
