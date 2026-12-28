@@ -166,11 +166,13 @@ final class ReplyToWhiteboard {
 				string(reference, REPLY_TO_SUBSCRIPTION_REPLY_CHANNEL_PROPERTY),
 				string(reference, REPLY_TO_SUBSCRIPTION_SESSION_CHANNEL_PREFIX_PROPERTY));
 		if (b.many && !instance.getFeatures().has(FEATURE_REPLY_TO_MANY)) {
-			LOG.warning(() -> "Messaging instance " + instance.getName() + " cannot stream responses; handler " + reference + " not bound");
+			LOG.warning(() -> "Messaging instance " + instance.getName() + " (" + instance.protocol() + ") cannot stream responses"
+					+ instance.getFeatures().whyNot(FEATURE_REPLY_TO_MANY) + "; handler " + reference + " not bound");
 			return null;
 		}
 		if (b.session && !instance.getFeatures().has(FEATURE_REPLY_TO_SESSION)) {
-			LOG.warning(() -> "Messaging instance " + instance.getName() + " has no duplex sessions; handler " + reference + " not bound");
+			LOG.warning(() -> "Messaging instance " + instance.getName() + " (" + instance.protocol() + ") has no duplex sessions"
+					+ instance.getFeatures().whyNot(FEATURE_REPLY_TO_SESSION) + "; handler " + reference + " not bound");
 			return null;
 		}
 		String feedback = feedback(b);

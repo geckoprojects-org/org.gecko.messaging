@@ -15,6 +15,7 @@ package org.gecko.messaging.tck;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.FEATURE_CLOUD_EVENTS;
+import static org.gecko.messaging.api.MessagingConstants.FEATURE_ORDERED;
 import static org.gecko.messaging.api.MessagingConstants.FEATURE_PUBLISH_SUBSCRIBE;
 import static org.gecko.messaging.api.MessagingConstants.MESSAGING_MAX_MESSAGE_SIZE_PROPERTY;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -138,6 +139,7 @@ public class PublishSubscribeTest extends AbstractMessagingTest {
 
 	@Test
 	void manyMessagesArriveInOrder() throws Exception {
+		assumeTrue(tck.has(FEATURE_ORDERED), "the instance keeps no order");
 		String channel = tck.channel("order");
 		List<Message> received = collect(channel);
 		int n = 100;

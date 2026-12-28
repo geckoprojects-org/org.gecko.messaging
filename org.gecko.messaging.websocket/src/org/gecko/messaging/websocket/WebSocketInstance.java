@@ -82,7 +82,7 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 	/** The protocol name. */
 	public static final String PROTOCOL = "websocket";
 
-	static final List<String> FEATURES = List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_AUTO_CREATE);
+	static final List<String> FEATURES = List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_ORDERED, FEATURE_AUTO_CREATE);
 
 	private final URI base;
 	private final long keepAliveMillis;

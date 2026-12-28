@@ -49,6 +49,14 @@ public class InstanceServicesTest extends AbstractMessagingTest {
 		}
 	}
 
+	/** What is a stream needs the order of the protocol: none is made up where there is none. */
+	@Test
+	void streamsOfResponsesAndSessionsAreOfferedOnlyWithTheOrder() {
+		if (tck.has(FEATURE_REPLY_TO_MANY) || tck.has(FEATURE_REPLY_TO_SESSION)) {
+			assertThat(tck.features()).contains(FEATURE_ORDERED);
+		}
+	}
+
 	@Test
 	void builderIsPrototypeScoped() {
 		tck.service(MessageContextBuilder.class);

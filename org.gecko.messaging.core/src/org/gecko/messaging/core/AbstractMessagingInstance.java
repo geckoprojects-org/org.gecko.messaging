@@ -210,7 +210,12 @@ public abstract class AbstractMessagingInstance {
 			// the envelope carries these whatever the protocol has itself
 			f.addAll(STRUCTURED_ENVELOPE_FEATURES);
 		}
-		if (f.containsAll(List.of(FEATURE_REPLY_TO, FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_HEADERS, FEATURE_GENERATE_REPLY_CHANNEL))) {
+		if (!f.contains(FEATURE_ORDERED)) {
+			// a stream of responses is its order; none is made up for a protocol that keeps none
+			f.remove(FEATURE_REPLY_TO_MANY);
+		}
+		if (f.containsAll(List.of(FEATURE_ORDERED, FEATURE_REPLY_TO, FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_HEADERS,
+				FEATURE_GENERATE_REPLY_CHANNEL))) {
 			// sessions are built of these: generated channels, correlation and control headers
 			f.add(FEATURE_REPLY_TO_SESSION);
 		}

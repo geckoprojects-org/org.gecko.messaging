@@ -108,10 +108,21 @@ public final class MessagingConstants {
 	/** Feature: manual acknowledgement and rejection of received messages. */
 	public static final String FEATURE_ACKNOWLEDGE = "acknowledge";
 
+	/**
+	 * Feature: the messages one sender publishes to one channel with one quality of service reach
+	 * a receiver in the order they were published. Not said of messages of different quality of
+	 * service, of a queue with several receivers, of a message that was re-queued or sent again
+	 * after a connection loss, or across a connection loss unless the broker keeps the session. An
+	 * implementation without it is never made to look ordered: nothing is sorted on receipt, and
+	 * what needs the order ({@link #FEATURE_REPLY_TO_MANY}, {@link #FEATURE_REPLY_TO_SESSION}) is
+	 * not offered.
+	 */
+	public static final String FEATURE_ORDERED = "ordered";
+
 	/** Feature: reply-to publishing with a single response. */
 	public static final String FEATURE_REPLY_TO = "replyTo";
 
-	/** Feature: reply-to publishing with a stream of responses. */
+	/** Feature: reply-to publishing with a stream of responses; only with {@link #FEATURE_ORDERED}. */
 	public static final String FEATURE_REPLY_TO_MANY = "replyToMany";
 
 	/** Feature: the reply-to whiteboard for request handlers. */

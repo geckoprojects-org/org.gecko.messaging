@@ -252,6 +252,7 @@ or subscribed. `publish` and `publishWithReply` report it as failed promise; `su
 | Constant | Value | Meaning | Required by (checked in `Features`) |
 |---|---|---|---|
 | `FEATURE_PUBLISH_SUBSCRIBE` | `publishSubscribe` | Topics: every subscriber receives. | `osgi.messaging.channelType=topic` |
+| `FEATURE_ORDERED` | `ordered` | The messages one sender publishes to one channel with one quality of service reach a receiver in the order published, see below. | announced only; `replyToMany` and `replyToSession` are offered only with it |
 | `FEATURE_POINT_TO_POINT` | `pointToPoint` | Queues: one receiver per message. | `osgi.messaging.channelType=queue` |
 | `FEATURE_WILDCARD` | `wildcard` | Wildcards in subscription channels. | a whole channel segment `+`, `#` or `*` (segments split on `/` and `.`) on subscribe |
 | `FEATURE_CHANNEL_EXTENSION` | `channelExtension` | Channel extensions (routing keys). | `getChannelExtension() != null` |
@@ -264,12 +265,38 @@ or subscribed. `publish` and `publishWithReply` report it as failed promise; `su
 | `FEATURE_DURABLE` | `durable` | Channels/subscriptions survive the client. | `osgi.messaging.durable=true` |
 | `FEATURE_ACKNOWLEDGE` | `acknowledge` | Manual acknowledgement and rejection. | acknowledge filter/function/manual/post consumers/`requeueOnReject` on subscribe; `adapt(AcknowledgeMessageContextBuilder.class)` |
 | `FEATURE_REPLY_TO` | `replyTo` | Reply-to with a single response; correlation id and reply-to travel. | `correlationId` or `replyTo` set on publish; `ReplyToPublisher` registered |
-| `FEATURE_REPLY_TO_MANY` | `replyToMany` | Reply-to with a stream of responses. | `publishWithReplyMany`; binding of a `ReplyToManySubscriptionHandler` |
+| `FEATURE_REPLY_TO_MANY` | `replyToMany` | Reply-to with a stream of responses; announced only with `ordered`. | `publishWithReplyMany`; binding of a `ReplyToManySubscriptionHandler` |
 | `FEATURE_REPLY_TO_SUBSCRIPTION` | `replyToSubscription` | The reply-to whiteboard. | whiteboard opened |
-| `FEATURE_REPLY_TO_SESSION` | `replyToSession` | Duplex sessions (§9.7); announced with `replyTo`, `replyToSubscription`, `headers` and `generateReplyChannel`. | `openSession`; binding of a `ReplyToSessionHandler` |
+| `FEATURE_REPLY_TO_SESSION` | `replyToSession` | Duplex sessions (§9.7); announced with `ordered`, `replyTo`, `replyToSubscription`, `headers` and `generateReplyChannel`. | `openSession`; binding of a `ReplyToSessionHandler` |
 | `FEATURE_GENERATE_CORRELATION_ID` | `generateCorrelationId` | Missing correlation id of a request is generated. | request without correlation id |
 | `FEATURE_GENERATE_REPLY_CHANNEL` | `generateReplyChannel` | Missing reply channel of a request is generated. | request without reply-to |
 | `FEATURE_CLOUD_EVENTS` | `cloudEvents` | Messages are CloudEvents. | a `CloudEventMessageContext` on publish; `adapt(CloudEventMessageContextBuilder.class)` |
+
+**Order.** An instance that announces `ordered` delivers the messages one sender publishes to one
+channel with one quality of service to a receiver in the order they were published. The feature
+says what the protocol keeps; the implementation adds nothing to it: nothing is sorted on
+receipt, and an instance without `ordered` is not made to look ordered. What needs the order —
+a stream of responses (`replyToMany`) and a session (`replyToSession`) — is announced only with
+it, so that it is refused when the instance is used and not found out in operation. The order is
+not said of:
+
+- completeness: ordered is not without gaps. A message of QoS 0, or one a broker drops from a
+  full queue, is missing and the others keep their order,
+- messages of different quality of service on one channel (MQTT orders per topic and QoS),
+- a queue with several receivers,
+- a message that was re-queued or given back to its queue, and a message the broker or the
+  client sends again after a connection loss (QoS 1 and above): it may come after later ones,
+- messages published before and after a connection loss, unless the broker kept the session.
+
+The order holds up to the consumer: a subscription stream hands its messages to its consumer one
+at a time and in the order received, and so do the streams of a session and of
+`publishWithReplyMany`. The handlers of the reply-to whiteboard are called for several requests
+at a time (§9); only the messages within one session keep their order there. An ordinary
+subscription is never refused for a missing order: an application that depends on it asks for
+the feature, for example in the target filter of its reference.
+
+Publishing keeps the order on every instance: messages go to the protocol in the order of the
+calls, and a stream is published in the order of its elements (§6.1).
 
 Further rules:
 
@@ -1206,6 +1233,7 @@ is publish-only and always structured (§13.9).
 | Feature | memory | mqtt | mqtt3 | amqp | websocket | sse |
 |---|---|---|---|---|---|---|
 | `publishSubscribe` | ● | ● | ● | ● | ● | ● (publish) |
+| `ordered` | ● | ● | ● | ● | ● | — |
 | `pointToPoint` | ● | ● | ● | ● | — | — |
 | `wildcard` | ● | ● | ● | ● | — | — |
 | `channelExtension` | ● | — | — | ● | — | — |
