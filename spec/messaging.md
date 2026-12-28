@@ -171,6 +171,17 @@ listed per binding in §13. Numeric values may be given as numbers or strings.
 | `context.contentEncoding` | String | — | Default content encoding of the default context. |
 | `context.extension.<key>` | any | — | Extension entry `<key>` of the default context. |
 
+**Checked at activation.** A value that is no number, or one that cannot be meant, fails the
+activation and not the first call that needs it: `connectTimeout`, `replyTimeout`, `bufferSize`,
+`bufferBytes`, `publishWindow`, `publishAwaitMessages`, `publishAwaitBytes`, `sessionLease`,
+`minSessionLease`, `maxSessionLease` at least 1; `publishAwaitConnection`, `maxSessions` at least 0;
+`workerThreads` a number from 1 or `virtual`; `queuePolicy` one of its three names;
+`cloudEvents.acceptPlain`, `streamPublishAwaitConnection` `true` or `false`. Names of values are
+read without regard to case, in every locale. An entry of `replyToAllowed` or
+`sessionChannelAllowed` that is empty counts as not given; without any entry the default applies.
+`reconnectMaxAttempts` counts the attempts that failed in a row, the first connect included, and
+a connection lost before `reconnectStableAfter` as one of them.
+
 The default context is used when `subscribe(MessageContext)` gets `null`, or when a published
 message has no context; a context without channel takes the configured channel. With neither, the
 operation fails with `MessagingException("No channel given and none configured")`.

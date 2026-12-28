@@ -14,11 +14,14 @@
 package org.gecko.messaging.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import org.gecko.messaging.api.MessagingException;
 import org.junit.jupiter.api.Test;
 
 class MessagingConfigurationTest {
@@ -106,6 +109,24 @@ class MessagingConfigurationTest {
 		assertThat(Features.hasWildcard("a/#")).isTrue();
 		assertThat(Features.hasWildcard("a/b+c/#d")).as("only whole segments").isFalse();
 		assertThat(Features.hasWildcard("a/b")).isFalse();
+	}
+
+	@Test
+	void valuesThatCannotBeMeantFailTheActivation() {
+		Map<String, Object> wrong = new LinkedHashMap<>();
+		wrong.put("replyTimeout", "abc");
+		wrong.put("replyTimeout ", 0);
+		wrong.put("maxSessions", "x");
+		wrong.put("bufferSize", 3_000_000_000L);
+		wrong.put("sessionLease", 0);
+		wrong.put("cloudEvents.acceptPlain", "yes");
+		wrong.put("queuePolicy", "LATEST");
+		wrong.put("workerThreads", "many");
+		wrong.forEach((key, value) -> assertThatThrownBy(() -> config(Map.of("osgi.messaging.name", "x", key.trim(), value)))
+				.as("%s=%s", key, value).isInstanceOf(MessagingException.class).hasMessageContaining(key.trim()));
+		// and what is meant passes
+		config(Map.of("osgi.messaging.name", "x", "workerThreads", "virtual", "queuePolicy", "discard_oldest", "maxSessions", 0,
+				"cloudEvents.acceptPlain", "TRUE"));
 	}
 
 	@Test

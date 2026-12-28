@@ -114,6 +114,40 @@ public final class MessagingConfiguration {
 		}
 		this.replyToAllowed = readAllowed("replyToAllowed");
 		this.sessionChannelAllowed = readAllowed("sessionChannelAllowed");
+		check();
+	}
+
+	/**
+	 * What the core reads later, while it works, is checked here: a value that is no number, or
+	 * one that cannot be meant, fails the activation and not the first request that needs it.
+	 */
+	private void check() {
+		long any = Long.MAX_VALUE;
+		number("connectTimeout", 10_000, 1, any);
+		number("replyTimeout", 30_000, 1, any);
+		number("bufferSize", 1024, 1, Integer.MAX_VALUE);
+		number("bufferBytes", 16L << 20, 1, any);
+		number("publishWindow", 100, 1, Integer.MAX_VALUE);
+		number("publishAwaitConnection", 0, 0, any);
+		number("publishAwaitMessages", 100, 1, Integer.MAX_VALUE);
+		number("publishAwaitBytes", 1L << 20, 1, any);
+		number("sessionLease", 10_000, 1, any);
+		number("minSessionLease", 1_000, 1, any);
+		number("maxSessionLease", 300_000, 1, any);
+		number("maxSessions", 16, 0, Integer.MAX_VALUE);
+		if (!virtualWorkers() && !string("workerThreads", "").isBlank()) {
+			number("workerThreads", 4, 1, Integer.MAX_VALUE);
+		}
+		for (String key : new String[] { "cloudEvents.acceptPlain", "streamPublishAwaitConnection" }) {
+			String v = string(key, null);
+			if (v != null && !"true".equalsIgnoreCase(v.trim()) && !"false".equalsIgnoreCase(v.trim())) {
+				throw new MessagingException("'" + key + "' must be true or false, not " + v);
+			}
+		}
+		String policy = string("queuePolicy", null);
+		if (policy != null && !List.of("BLOCK", "DISCARD_OLDEST", "FAIL").contains(policy.trim().toUpperCase(Locale.ROOT))) {
+			throw new MessagingException("'queuePolicy' must be BLOCK, DISCARD_OLDEST or FAIL, not " + policy);
+		}
 	}
 
 	/**

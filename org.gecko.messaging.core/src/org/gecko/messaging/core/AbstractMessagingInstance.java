@@ -632,6 +632,13 @@ public abstract class AbstractMessagingInstance {
 			}
 		}
 		OsgiBinding binding = osgi;
+		if (binding != null) {
+			try {
+				binding.closeWhiteboard();
+			} catch (RuntimeException e) {
+				LOG.log(Level.FINE, "Closing the reply-to whiteboard failed", e);
+			}
+		}
 		leaveQueues();
 		setState(ConnectionState.CLOSED, false, false, null);
 		publishWait.failAll("is stopped");
