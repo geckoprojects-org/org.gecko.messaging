@@ -30,7 +30,10 @@ import org.osgi.util.pushstream.PushEventConsumer;
  * Publishes the messages of a stream in its order, within the send window of the instance —
  * shared by all its stream publishes and derived from the protocol's own limit, so that the
  * protocol never refuses a message for being one too many: the thread delivering the stream
- * waits for room, never a thread of the protocol. Room is made by the promise callbacks, which run
+ * waits for room, never a thread of the protocol. Single publishes and control messages count in
+ * the window too and go before the next message of a stream. With {@code publishAwaitConnection}
+ * the delivering thread also waits for the connection, at most that long; a message for which the
+ * instance did not connect in time fails. Room is made by the promise callbacks, which run
  * apart from the workers, so that a stream delivered by the workers (a subscription passed on)
  * cannot wait for itself.
  * <p>
@@ -99,18 +102,20 @@ final class StreamPublish implements PushEventConsumer<Message> {
 			fail(new MessagingException("Messaging instance " + instance.getName() + " is closed"));
 			return ABORT;
 		}
-		if (!instance.acquireSend()) {
+		int acquired = instance.acquireSend();
+		if (acquired == AbstractMessagingInstance.STOPPED) {
 			fail(new MessagingException("Messaging instance " + instance.getName() + " is stopped"));
 			return ABORT;
 		}
 		outstanding.incrementAndGet();
-		Promise<Void> p = instance.publish(message, context);
+		Promise<Void> p = acquired == AbstractMessagingInstance.ACQUIRED ? instance.publishAcquired(message, context)
+				: instance.promises().failed(new MessagingException("Messaging instance " + instance.getName()
+						+ " did not connect within publishAwaitConnection (" + instance.getConnectionState() + ")"));
 		p.onResolve(() -> handedOver(p));
 		return failure.get() != null ? ABORT : CONTINUE;
 	}
 
 	private void handedOver(Promise<Void> p) {
-		instance.releaseSend();
 		Throwable f;
 		try {
 			f = p.getFailure();

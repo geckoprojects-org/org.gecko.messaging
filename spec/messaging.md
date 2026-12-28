@@ -159,11 +159,11 @@ listed per binding in §13. Numeric values may be given as numbers or strings.
 | `bufferSize` | int | `1024` (min 1) | Buffer of each subscription stream; in-flight limit of each reply-to handler. |
 | `bufferBytes` | long | `16777216` (16 MiB) | Payload bytes of each subscription buffer. |
 | `queuePolicy` | String | `BLOCK` (all bindings) | Policy of a full subscription buffer: `BLOCK`, `DISCARD_OLDEST`, `FAIL`. |
-| `publishWindow` | int | `100` | Upper bound of the send window of the stream publishes (§6.1); the protocol's limit applies below it. |
+| `publishWindow` | int | `100` | Upper bound of the send window of the stream publishes and control messages (§6.1); the protocol's limit applies below it, for single publishes too. |
 | `streamPublishFailures` | String | `stop` | A failed message of a stream publish ends it (`stop`) or is skipped and counted (`continue`, §6.1). |
 | `publishAwaitConnection` | long ms | `0` (off) | How long a single publish waits for the connection instead of failing at once (§6.2). |
-| `publishAwaitMessages` | int | `100` (min 1) | Messages that may wait for the connection at once (§6.2); also the responses that may wait for the send window (§9.3). |
-| `publishAwaitBytes` | long | `1048576` (1 MiB) | Payload bytes that may wait for the connection at once (§6.2); also of the responses that may wait for the send window (§9.3). |
+| `publishAwaitMessages` | int | `100` (min 1) | Messages that may wait for the connection at once (§6.2); also the responses (§9.3) and single publishes (§6.1) that may wait for the send window. |
+| `publishAwaitBytes` | long | `1048576` (1 MiB) | Payload bytes that may wait for the connection at once (§6.2); also of the responses (§9.3) and single publishes (§6.1) that may wait for the send window. |
 | `streamPublishAwaitConnection` | Boolean | `false` | A stream publish waits while the instance is not connected instead of failing its messages (§6.1). |
 | `context.channel` | String | — | Default channel for `subscribe(null)` and publishing without channel. |
 | `context.channelExtension` | String | — | Default channel extension (with `context.channel`). |
@@ -475,8 +475,16 @@ of its context or with the given context.
   | mqtt3 | `maxInflight` of the client |
   | amqp, websocket, memory | none: `publishWindow` |
 
-  The window counts the messages of stream publishes, not single `publish` calls: those keep
-  their cost, and a caller mixing many of them with streams can still meet the protocol's limit.
+  On a binding with a limit of its own (mqtt, mqtt3) single `publish` calls count against that
+  limit too, together with the streams: the client would refuse the message beyond it, whoever
+  published it. A single publish that finds no room does not block and does not fail: it waits, on
+  no thread, and goes out in its order when room is given back, before the next message of a
+  stream. At most `publishAwaitMessages` messages and `publishAwaitBytes` payload bytes wait;
+  beyond that the promise fails at once with a `MessagingException`. What waits fails when the
+  instance stops or gives up connecting. On the other bindings a single publish is not counted.
+  With `publishAwaitConnection` (§6.2) a stream also waits for the connection, at most that long,
+  on the thread delivering it, and behind the single publishes waiting for the connection; a
+  message for which the instance did not connect in time fails as any failed message.
 - **Result.** The promise resolves with the number of messages handed over once the stream has
   ended and every message is settled. With `streamPublishFailures=stop` (default) the first
   failure of a message fails the promise and closes the stream; with `continue` a failed message
@@ -496,7 +504,8 @@ of its context or with the given context.
 - **Threads.** Room in the window is made by promise callbacks, which run on a thread of their
   own, apart from the workers: a stream delivered by the workers cannot wait for itself.
 
-TCK: `StreamPublishTest`; load profile `aStreamPublishedAtFullSpeedStaysWithinTheWindow` (§15.6);
+TCK: `StreamPublishTest`; load profiles `aStreamPublishedAtFullSpeedStaysWithinTheWindow` and
+`requestsWithAStreamOfResponses` (§15.6); core `SendWindowTest`;
 `AwaitConnectionTest.aStreamPublishWaitsForTheConnectionWhenConfigured`.
 
 ### 6.2 Waiting for the Connection
@@ -587,6 +596,12 @@ unknown policy fails the subscribe with `MessagingException`):
 | `BLOCK` (default) | delivery waits for room. With broker flow control (§8, acknowledged when taken) the buffer of at least the broker window never fills; without it (QoS 0, WebSocket) the delivering thread waits — counted in `SubscriptionDTO.blockedMillis` |
 | `DISCARD_OLDEST` | latest wins: the oldest buffered message is discarded, counted in `droppedMessages` and rejected without re-queue. With `groupHeader` whole groups are discarded — the oldest message and every following one up to the next group start, and when that empties the buffer, also what arrives of that group later — so that nothing reaches the stream without its group start, e.g. a key frame of a video stream |
 | `FAIL` | the stream fails |
+
+**The end of the stream** has a place of its own in the buffer and never waits for room: who
+ends a subscription — `stop()`, a timer, a thread of the protocol — is not held by an application
+that does not take its messages. What is buffered stays for the stream, the end goes behind it.
+A delivery waiting for room (`BLOCK`) returns, and what arrives after the end is settled as
+abandoned (§8).
 
 A video stream next to commands on one instance: the video subscription with a small buffer,
 `DISCARD_OLDEST` and `groupHeader`, the command subscription with the instance defaults.
@@ -732,6 +747,9 @@ Rules:
   (`MessagingException` otherwise). A second request with a correlation id that is still waiting
   fails with `MessagingException`.
 - Timeout: `osgi.messaging.replyTo.timeout` if positive, else configuration `replyTimeout`.
+- A request that still waits to be sent when its exchange is over — it waits for the connection
+  (§6.2) or for room in the send window (§6.1) and the reply timeout ran out — does not go out
+  any more: the requester has reported the failure and may have asked again.
 - A request whose reply channel receives the request itself (equal to, or as a wildcard
   matching, its channel; without channel extension) fails with `MessagingException` before
   anything is sent (§9.8). A message on the reply channel that names a reply-to channel is a
@@ -890,18 +908,51 @@ carry the header `replysession` and are not delivered to the application:
    characters, as `replyerror`); `closed()` fails with it, and the requester sends `close`. Should
    the message be lost, the requester ends with the lease.
 
-**Credit.** The requester grants the responder credit, as reactive streams do: `ready` carries
-`replysessioncredit=n`, and each time its application took half of n messages from `receive()`
-it sends `credit` with as many. The responder publishes only within the credit and otherwise
-holds the handler's stream in the delivering thread (as a stream publish waits for its send
-window, §6.1), so a slow requester slows the responder down instead of filling its buffer and
-holding up its connection (`BLOCK`). The credit is the extension
-`osgi.messaging.replyTo.sessionCredit` of the `openSession` context, kept to the size of the
-receive buffer; by default that size when the buffer waits (`BLOCK`, `FAIL`), and `0` — no
-credit — when it drops (`DISCARD_OLDEST`), so that a video viewer skips frames rather than
-slow the camera down. A `ready` without the header (an older requester) means no credit; an
-older responder ignores `credit`. One requester, one responder: a stream to many receivers has
-no credit by design. The application's last message (step 6) is sent outside the credit.
+**Credit.** Each side grants the other credit, as reactive streams do, so that neither fills the
+buffer of the other and holds up its connection. A grant is the header `replysessiongranted=n` of
+a control message: the messages of the application the other side may have sent **in all**,
+counted from the start of the session — what the granting side's application took so far plus
+its window. A grant is a total, not an increment: the same or a lower total changes nothing, and
+a grant lost on the way is made up by the next one. Only a total above `0` is a limit: a side that
+never gets one sends without credit. Every `ready`, `credit` and `ping` of a side
+that grants credit carries its current total; a side sends `credit` each time its application
+took half its window since the total it told last.
+
+- *Requester to responder.* The window is the extension `osgi.messaging.replyTo.sessionCredit`
+  of the `openSession` context, kept to the size of the receive buffer; by default that size when
+  the buffer waits (`BLOCK`, `FAIL`), and `0` — no credit — when it drops (`DISCARD_OLDEST`), so
+  that a video viewer skips frames rather than slow the camera down. The first total goes with
+  `ready`. The responder publishes only within the credit and otherwise holds the handler's stream
+  in the delivering thread (as a stream publish waits for its send window, §6.1). A requester
+  that never names a total gets the stream without credit: its `ready`, `credit` and `ping` then
+  carry neither header.
+- *Responder to requester.* The window is the buffer of the handler's stream of messages
+  (`bufferSize`), none when it drops. The requester's `open` carries `replysessiongranted=0`: no
+  limit, but the mark of a requester that reads totals and keeps to them. Only for such a
+  requester the responder grants credit; its first total goes with `accept`. `send(PushStream)` holds
+  the stream in the delivering thread while the handler is behind; `send(Message)` does not wait:
+  without credit its promise fails at once (`MessagingException`). A responder that receives more
+  than it granted ends the session with `replyerror`: it never waits for room on a thread of the
+  protocol, as the requester's credit arrives on that thread and the handler may wait for that
+  credit before it takes more. An `accept` without the header (an older responder) means no
+  credit.
+- *Acknowledgement.* A message of a session whose receiver grants credit is acknowledged to the
+  broker when it reaches the buffer, not when the application takes it: the credit bounds what
+  is there, and unread messages of one session must not fill the window the broker has for the
+  whole connection. Without credit it is acknowledged when taken, as on any subscription.
+- *Ends that know no totals.* Before `replysessiongranted` a requester granted with the header
+  `replysessioncredit=n` of `ready` and `credit`: n messages more, an increment, and a responder
+  granted nothing. Both still work with an end of this specification. A requester sends
+  `replysessioncredit` beside the total in `ready` and `credit` — what it granted since its last
+  `ready` or `credit` — and not in `ping`, which such a responder does not count. A responder
+  reads the total of a message and ignores the increment beside it; a message with the increment
+  alone adds to what was granted. For a requester whose `open` lacks `replysessiongranted` the
+  responder grants no credit and takes all it is sent, as before.
+
+One requester, one responder: a stream to many receivers has no
+credit by design. The application's last message (step 6) is sent outside the credit. A message
+lost on the way stays counted as sent: the window is smaller by one from then on (QoS 1 does not
+lose them).
 
 **Channels under an ACL.** A broker ACL that lets each node read only its own subtree (for
 example `<replyChannel>/<node>`, mosquitto with `use_identity_as_username`) holds sessions as it
@@ -1074,7 +1125,16 @@ headers (as extensions), correlation (`correlationid`), reply-to (`replyto`) and
 `contentType`, `headers`, `replyTo`, `replyToMany`, `replyToSubscription`,
 `generateCorrelationId`, `generateReplyChannel`. Data is embedded as JSON for `application/json`
 or `*+json` content types if valid JSON, as string for `text/*`, otherwise as `data_base64`.
-Header names become attribute names: lower-case letters and digits only. Native protocol
+The size limit of the protocol holds for the envelope as it is sent: a publish whose envelope
+exceeds it fails, also when its payload alone was within the limit (binary data grows by a third
+as `data_base64`).
+Header names become attribute names: lower-case letters and digits only. A publish fails
+with `MessagingException` when a header cannot travel as an attribute: its attribute name is one
+of the event itself (`id`, `source`, `type`, `time`, `subject`, `specversion`, `dataschema`,
+`datacontenttype`, `data`; in the structured mode also `correlationid`, `replyto`,
+`contentencoding`, which the message context fills), two headers give the same attribute name
+(`trace-id` and `traceid`), or its value is a number that is not finite. Sent, such a message
+would be dropped by every receiver or read with the header as the event's own attribute. Native protocol
 correlation id and reply-to take precedence over envelope values.
 
 ### 11.1 Received Messages That Are No CloudEvent
@@ -1670,9 +1730,16 @@ that the window is lowered to `bufferSize` and that a stalled `BLOCK` subscriber
 | `aStreamPublishedAtFullSpeedStaysWithinTheWindow` | 3000 messages as one stream at full speed | all, in order; no failed publish; no reconnect |
 | `aVideoStreamWithCommands` (sessions) | 32 KiB frames at 50/s, QoS 0, viewer 25/s with a 4-frame `DISCARD_OLDEST` buffer by key frame; 100 commands at QoS 1 | every command, in order, p99 latency below 2 s; gaps end at key frames; no reconnect |
 | `aSlowSubscriberAtQos0KeepsTheLatest` | 400/s for 5 s at QoS 0, subscriber 100/s, buffer 16 `DISCARD_OLDEST` | every message received or counted as dropped; the newest arrives; no reconnect; the publisher keeps its rate |
+| `requestsWithOneResponse` (reply-to whiteboard) | 8 requesters, 1000 requests each, one after the other | every request answered by its own response; no reconnect |
+| `requestsWithAStreamOfResponses` (reply-to-many) | 4 requesters, 50 requests each, 100 responses per request at full speed | every stream complete and in order; no reconnect |
+| `aSessionThatEchoes` (sessions) | 5000 messages as one stream into a session whose responder answers each | every echo, in order; no reconnect |
 
 Throughput and latency (p50, p99, max) are reported as JUnit report entries, not asserted.
-`LOAD_SCALE` in the environment scales counts and durations (CI: 1). Without broker flow
+`LOAD_SCALE` in the environment scales counts and durations (CI: 1), `LOAD_PAYLOAD` sets the
+bytes per message (1024), and with `LOAD_RESULTS=<file>` every profile appends its numbers to
+that file, a JSON object per line. The first profile of a run waits for a warm-up of two seconds.
+`performance/load-round.sh` runs every setup in turn for three rounds and prints median and range
+(`performance/summary.py`, which also compares two rounds); it is run by hand, on a quiet machine. Without broker flow
 control (no `qos` feature, WebSocket) the throttling profiles are skipped: a subscriber that stays
 slower than the sender loses messages there.
 

@@ -435,7 +435,9 @@ final class ReplyToSupport implements ReplyToPublisher {
 	}
 
 	private void send(Request r, SubscriptionHandle own, Pending p) {
-		instance.publish(r.message, r.context).onFailure(t -> {
+		// a request that still waits to be sent when its exchange is over must not go out: the
+		// requester has reported the failure, and may have asked again
+		instance.publishWhile(r.message, r.context, () -> pending.get(r.correlationId) == p).onFailure(t -> {
 			if (pending.remove(r.correlationId, p)) {
 				release(own);
 				p.fail(t);

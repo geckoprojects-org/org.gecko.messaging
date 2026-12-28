@@ -67,7 +67,8 @@ final class SerialExecutor implements Executor {
 			}
 			try {
 				next.run();
-			} catch (RuntimeException e) {
+			} catch (RuntimeException | Error e) {
+				// an Error too: thrown on, the tasks behind it would never run again
 				LOG.log(Level.WARNING, "A serial task failed", e);
 			}
 		}

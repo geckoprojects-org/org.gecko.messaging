@@ -18,15 +18,23 @@ import static org.gecko.messaging.api.MessagingConstants.*;
 import static org.gecko.messaging.api.replyto.ReplyToSubscriptionConstants.REPLY_TO_SUBSCRIPTION_CHANNEL_PROPERTY;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Hashtable;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.UnaryOperator;
@@ -39,7 +47,9 @@ import org.gecko.messaging.api.MessageContextBuilder;
 import org.gecko.messaging.api.dto.SubscriptionDTO;
 import org.gecko.messaging.api.replyto.MessagingSession;
 import org.gecko.messaging.api.replyto.ReplyToPublisher;
+import org.gecko.messaging.api.replyto.ReplyToManySubscriptionHandler;
 import org.gecko.messaging.api.replyto.ReplyToSessionHandler;
+import org.gecko.messaging.api.replyto.ReplyToSingleSubscriptionHandler;
 import org.gecko.messaging.api.runtime.MessageServiceRuntime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -60,10 +70,17 @@ import org.osgi.util.pushstream.PushStreamProvider;
  * <p>
  * Properties: {@code load.scale} (factor of the durations and counts, default 1),
  * {@code load.payload} (bytes per message, default 1024), {@code load.window} (publishes
- * outstanding at once, default 50; until the streaming publish of #18 the test throttles itself).
+ * outstanding at once, default 50; until the streaming publish of #18 the test throttles itself),
+ * {@code load.results} (a file every profile appends its numbers to, one JSON object per line,
+ * to compare runs: #54), {@code load.skip} (profiles to leave out, by name, comma separated).
+ * <p>
+ * The first profile of a JVM waits for a warm-up of two seconds of publishing and receiving, so
+ * that the numbers of the profiles do not depend on their order.
  */
 @Timeout(300)
 public class LoadTest extends AbstractMessagingTest {
+
+	private static final AtomicBoolean WARM = new AtomicBoolean();
 
 	private double scale;
 	private int payloadSize;
@@ -78,7 +95,266 @@ public class LoadTest extends AbstractMessagingTest {
 		this.payloadSize = Math.max(16, Integer.parseInt(property("load.payload", "1024")));
 		this.window = Integer.parseInt(property("load.window", "50"));
 		this.reporter = reporter;
-		this.profile = info.getDisplayName();
+		this.profile = info.getDisplayName().replace("()", "");
+		assumeTrue(!List.of(property("load.skip", "").split(",")).contains(profile), "skipped by load.skip");
+		if (WARM.compareAndSet(false, true)) {
+			warmUp();
+		}
+	}
+
+	private void warmUp() {
+		String channel = tck.channel("load", "warmup");
+		AtomicLong received = new AtomicLong();
+		track(subscription.subscribe(channel)).forEach(m -> received.incrementAndGet());
+		tck.settle();
+		long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+		long sent = 0;
+		try {
+			while (System.nanoTime() < end) {
+				publisher.publish(builder().channel(channel).content(ByteBuffer.allocate(payloadSize)).buildMessage()).getValue();
+				sent++;
+			}
+		} catch (Exception e) {
+			throw new AssertionError("warm-up", e);
+		}
+		long all = sent;
+		tck.await("warm-up received", () -> received.get() >= all);
+	}
+
+	/**
+	 * Reports a profile: a line on standard output, a JUnit report entry and, with
+	 * {@code load.results}, a line of the result file.
+	 *
+	 * @param text the numbers for a reader
+	 * @param numbers name and value in turn, for the result file
+	 */
+	private void report(String text, Object... numbers) {
+		String line = tck.filter() + " " + profile + ": " + text;
+		System.out.println("LOAD " + line);
+		reporter.publishEntry("load", line);
+		String file = property("load.results", "");
+		if (file.isEmpty()) {
+			return;
+		}
+		StringBuilder json = new StringBuilder("{\"time\":\"").append(Instant.now()).append("\",\"instance\":\"")
+				.append(tck.filter().replaceAll("[^A-Za-z0-9.=_-]", "")).append("\",\"profile\":\"").append(profile)
+				.append("\",\"scale\":").append(scale).append(",\"payload\":").append(payloadSize);
+		for (int i = 0; i < numbers.length; i += 2) {
+			json.append(",\"").append(numbers[i]).append("\":").append(String.format(Locale.ROOT, "%s", numbers[i + 1]));
+		}
+		json.append("}\n");
+		try {
+			Files.writeString(Path.of(file), json, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+		} catch (IOException e) {
+			throw new AssertionError("result file " + file, e);
+		}
+	}
+
+	private static double perSecond(long count, long nanos) {
+		return Math.round(count * 1e10 / Math.max(1, nanos)) / 10.0;
+	}
+
+	private static double millis(long nanos) {
+		return Math.round(nanos / 1e4) / 100.0;
+	}
+
+	/**
+	 * Requests with one response each (#54), eight requesters at once: every request is answered,
+	 * by its own response.
+	 */
+	@Test
+	void requestsWithOneResponse() throws Exception {
+		assumeTrue(tck.has(FEATURE_REPLY_TO_SUBSCRIPTION), "needs the reply-to whiteboard");
+		int requesters = 8;
+		int each = (int) (1000 * scale);
+		String channel = tck.channel("load", "request");
+		ReplyToSingleSubscriptionHandler echo = (request, response) -> response.content(request.payload()).buildMessage();
+		register(ReplyToSingleSubscriptionHandler.class, echo, handlerProperties(channel));
+		awaitBound(channel);
+		long reconnectsBefore = tck.service(MessageServiceRuntime.class).getRuntimeDTO().reconnects;
+		ReplyToPublisher replyTo = tck.service(ReplyToPublisher.class);
+		List<Long> latencies = Collections.synchronizedList(new ArrayList<>());
+		List<Throwable> errors = Collections.synchronizedList(new ArrayList<>());
+		long took = inParallel(requesters, r -> {
+			for (int n = 0; n < each; n++) {
+				ByteBuffer payload = ByteBuffer.allocate(payloadSize);
+				payload.putLong(0, r);
+				payload.putLong(8, n);
+				long start = System.nanoTime();
+				try {
+					ByteBuffer answer = replyTo.publishWithReply(builder().channel(channel).content(payload).buildMessage()).getValue()
+							.payload();
+					latencies.add(System.nanoTime() - start);
+					if (answer.getLong(0) != r || answer.getLong(8) != n) {
+						errors.add(new AssertionError("the response of another request"));
+					}
+				} catch (Exception e) {
+					errors.add(e);
+				}
+			}
+		});
+		List<Long> sorted = new ArrayList<>(latencies);
+		Collections.sort(sorted);
+		int count = requesters * each;
+		long reconnects = tck.service(MessageServiceRuntime.class).getRuntimeDTO().reconnects - reconnectsBefore;
+		report(String.format(Locale.ROOT, "%d/%d answered by %d requesters in %d ms (%.0f/s), latency p50 %.2f ms, p99 %.2f ms, max %.2f ms, reconnects %d",
+				sorted.size(), count, requesters, ms(took), perSecond(count, took), millis(percentile(sorted, 50)),
+				millis(percentile(sorted, 99)), millis(sorted.isEmpty() ? 0 : sorted.get(sorted.size() - 1)), reconnects),
+				"count", count, "perSecond", perSecond(count, took), "p50Millis", millis(percentile(sorted, 50)), "p99Millis",
+				millis(percentile(sorted, 99)), "maxMillis", millis(sorted.isEmpty() ? 0 : sorted.get(sorted.size() - 1)));
+		assertThat(errors).as("failed requests").isEmpty();
+		assertThat(sorted).hasSize(count);
+		assertThat(reconnects).isZero();
+	}
+
+	/**
+	 * Streams of responses (#54): four requesters, each request answered by a hundred responses
+	 * at full speed — every stream complete and in order, the send window of the responder holds.
+	 */
+	@Test
+	void requestsWithAStreamOfResponses() throws Exception {
+		assumeTrue(tck.has(FEATURE_REPLY_TO_SUBSCRIPTION) && tck.has(FEATURE_REPLY_TO_MANY), "needs reply-to-many handlers");
+		int requesters = 4;
+		int each = (int) (50 * scale);
+		int responses = 100;
+		String channel = tck.channel("load", "many");
+		PushStreamProvider psp = new PushStreamProvider();
+		ReplyToManySubscriptionHandler handler = (request, builders) -> psp.streamOf(IntStream.range(0, responses).mapToObj(i -> {
+			ByteBuffer payload = ByteBuffer.allocate(payloadSize);
+			payload.putLong(0, i);
+			return builders.get().content(payload).buildMessage();
+		}));
+		register(ReplyToManySubscriptionHandler.class, handler, handlerProperties(channel));
+		awaitBound(channel);
+		long reconnectsBefore = tck.service(MessageServiceRuntime.class).getRuntimeDTO().reconnects;
+		ReplyToPublisher replyTo = tck.service(ReplyToPublisher.class);
+		List<Long> durations = Collections.synchronizedList(new ArrayList<>());
+		List<Throwable> errors = Collections.synchronizedList(new ArrayList<>());
+		long took = inParallel(requesters, r -> {
+			for (int n = 0; n < each; n++) {
+				long start = System.nanoTime();
+				List<Long> got = Collections.synchronizedList(new ArrayList<>());
+				try {
+					replyTo.publishWithReplyMany(builder().channel(channel).content(Tck.bytes("go")).buildMessage())
+							.forEach(m -> got.add(m.payload().getLong(0))).getValue();
+					durations.add(System.nanoTime() - start);
+					for (int i = 0; i < responses; i++) {
+						if (got.size() != responses || got.get(i) != i) {
+							errors.add(new AssertionError("a stream incomplete or out of order: " + got));
+							break;
+						}
+					}
+				} catch (Exception e) {
+					errors.add(e);
+				}
+			}
+		});
+		List<Long> sorted = new ArrayList<>(durations);
+		Collections.sort(sorted);
+		int streams = requesters * each;
+		long reconnects = tck.service(MessageServiceRuntime.class).getRuntimeDTO().reconnects - reconnectsBefore;
+		report(String.format(Locale.ROOT, "%d/%d streams of %d responses by %d requesters in %d ms (%.0f responses/s), stream p50 %.2f ms, max %.2f ms, reconnects %d",
+				sorted.size(), streams, responses, requesters, ms(took), perSecond((long) streams * responses, took),
+				millis(percentile(sorted, 50)), millis(sorted.isEmpty() ? 0 : sorted.get(sorted.size() - 1)), reconnects),
+				"count", streams * responses, "perSecond", perSecond((long) streams * responses, took), "p50Millis",
+				millis(percentile(sorted, 50)), "maxMillis", millis(sorted.isEmpty() ? 0 : sorted.get(sorted.size() - 1)));
+		assertThat(errors).as("failed streams").isEmpty();
+		assertThat(sorted).hasSize(streams);
+		assertThat(reconnects).isZero();
+	}
+
+	/**
+	 * A session used in both directions at full speed (#54): the requester sends a stream of
+	 * messages, the responder answers each — all come back, in order.
+	 */
+	@Test
+	void aSessionThatEchoes() throws Exception {
+		assumeTrue(tck.has(FEATURE_REPLY_TO_SESSION), "needs duplex sessions");
+		int count = (int) (5000 * scale);
+		String channel = tck.channel("load", "echo");
+		ReplyToSessionHandler echo = (request, in, builders) -> in.map(m -> builders.get().content(m.payload()).buildMessage());
+		register(ReplyToSessionHandler.class, echo, handlerProperties(channel));
+		tck.settle();
+		long reconnectsBefore = tck.service(MessageServiceRuntime.class).getRuntimeDTO().reconnects;
+		ReplyToPublisher replyTo = tck.service(ReplyToPublisher.class);
+		MessagingSession session = replyTo.openSession(builder().channel(channel).content(Tck.bytes("open")).buildMessage()).getValue();
+		try {
+			List<Long> order = Collections.synchronizedList(new ArrayList<>());
+			List<Long> latencies = Collections.synchronizedList(new ArrayList<>());
+			track(session.receive()).forEach(m -> {
+				ByteBuffer b = m.payload();
+				latencies.add(System.nanoTime() - b.getLong(8));
+				order.add(b.getLong(0));
+			});
+			long start = System.nanoTime();
+			Stream<Message> messages = IntStream.range(0, count).mapToObj(i -> {
+				ByteBuffer payload = ByteBuffer.allocate(payloadSize);
+				payload.putLong(0, i);
+				payload.putLong(8, System.nanoTime());
+				return builder().content(payload).buildMessage();
+			});
+			assertThat(session.send(new PushStreamProvider().streamOf(messages)).getValue()).isEqualTo(count);
+			tck.await("every echo", 60_000, () -> order.size() >= count);
+			long took = System.nanoTime() - start;
+			List<Long> sorted = new ArrayList<>(latencies);
+			Collections.sort(sorted);
+			long reconnects = tck.service(MessageServiceRuntime.class).getRuntimeDTO().reconnects - reconnectsBefore;
+			report(String.format(Locale.ROOT, "%d/%d echoed in %d ms (%.0f/s), latency p50 %.2f ms, p99 %.2f ms, max %.2f ms, reconnects %d",
+					order.size(), count, ms(took), perSecond(count, took), millis(percentile(sorted, 50)), millis(percentile(sorted, 99)),
+					millis(sorted.get(sorted.size() - 1)), reconnects),
+					"count", count, "perSecond", perSecond(count, took), "p50Millis", millis(percentile(sorted, 50)), "p99Millis",
+					millis(percentile(sorted, 99)), "maxMillis", millis(sorted.get(sorted.size() - 1)));
+			assertThat(order).as("every message once").hasSize(count);
+			for (int i = 0; i < count; i++) {
+				if (order.get(i) != i) {
+					throw new AssertionError("echo out of order or missing at " + i + ": " + order.get(i));
+				}
+			}
+			assertThat(reconnects).isZero();
+		} finally {
+			session.close();
+		}
+	}
+
+	private Hashtable<String, Object> handlerProperties(String channel) {
+		Hashtable<String, Object> props = new Hashtable<>();
+		props.put(MESSAGING_TARGET_PROPERTY, tck.filter());
+		props.put(REPLY_TO_SUBSCRIPTION_CHANNEL_PROPERTY, channel);
+		return props;
+	}
+
+	private void awaitBound(String channel) {
+		tck.await("handler bound on " + channel, () -> Stream.of(tck.service(MessageServiceRuntime.class).getRuntimeDTO().replyToSubscriptions)
+				.anyMatch(d -> channel.equals(d.requestChannel.name) && d.requestChannel.connected));
+	}
+
+	private interface Worker {
+		void run(int index) throws Exception;
+	}
+
+	/** @return the time all workers took together, ns */
+	private long inParallel(int workers, Worker worker) throws Exception {
+		List<Thread> threads = new ArrayList<>();
+		List<Throwable> errors = Collections.synchronizedList(new ArrayList<>());
+		long start = System.nanoTime();
+		for (int w = 0; w < workers; w++) {
+			int index = w;
+			Thread t = new Thread(() -> {
+				try {
+					worker.run(index);
+				} catch (Throwable e) {
+					errors.add(e);
+				}
+			}, "tck-load-" + w);
+			threads.add(t);
+			t.start();
+		}
+		for (Thread t : threads) {
+			t.join(240_000);
+		}
+		long took = System.nanoTime() - start;
+		assertThat(errors).as("errors of the workers").isEmpty();
+		return took;
 	}
 
 	private String property(String key, String defaultValue) {
@@ -267,11 +543,11 @@ public class LoadTest extends AbstractMessagingTest {
 					assertThat(received.get(n) % 10).as("a gap ends at a key frame: %s", received).isZero();
 				}
 			}
-			String line = String.format("%s %s: %d/%d frames shown, %d commands, command latency p50 %d ms, p99 %d ms, max %d ms",
-					tck.filter(), profile, received.size(), frames, commandLatency.size(), ms(percentile(latencies, 50)),
+			String line = String.format("%d/%d frames shown, %d commands, command latency p50 %d ms, p99 %d ms, max %d ms",
+					received.size(), frames, commandLatency.size(), ms(percentile(latencies, 50)),
 					ms(percentile(latencies, 99)), ms(latencies.get(latencies.size() - 1)));
-			System.out.println("LOAD " + line);
-			reporter.publishEntry("load", line);
+			report(line, "frames", received.size(), "commands", commandLatency.size(), "p50Millis", millis(percentile(latencies, 50)),
+					"p99Millis", millis(percentile(latencies, 99)), "maxMillis", millis(latencies.get(latencies.size() - 1)));
 			assertThat(received.size()).as("the viewer is slower: frames are discarded").isLessThan(frames);
 			assertThat(received.get(received.size() - 1)).as("the viewer keeps up with the newest group: %s", received)
 					.isGreaterThanOrEqualTo((frames - 1) / 10 * 10L);
@@ -386,12 +662,14 @@ public class LoadTest extends AbstractMessagingTest {
 			Collections.sort(sorted);
 			long reconnects = reconnects() - reconnectsBefore;
 			String line = String.format(
-					"%s %s: %d/%d received, published in %d ms (%.0f/s), consumed in %d ms (%.0f/s), latency p50 %d ms, p99 %d ms, max %d ms, reconnects %d",
-					tck.filter(), profile, received.size(), count, ms(published), count * 1e9 / Math.max(1, published),
+					"%d/%d received, published in %d ms (%.0f/s), consumed in %d ms (%.0f/s), latency p50 %d ms, p99 %d ms, max %d ms, reconnects %d",
+					received.size(), count, ms(published), count * 1e9 / Math.max(1, published),
 					ms(consumed()), received.size() * 1e9 / Math.max(1, consumed()), ms(percentile(sorted, 50)),
 					ms(percentile(sorted, 99)), ms(sorted.isEmpty() ? 0 : sorted.get(sorted.size() - 1)), reconnects);
-			System.out.println("LOAD " + line);
-			reporter.publishEntry("load", line);
+			LoadTest.this.report(line, "count", count, "received", received.size(), "publishedPerSecond", perSecond(count, published),
+					"consumedPerSecond", perSecond(received.size(), consumed()), "p50Millis", millis(percentile(sorted, 50)), "p99Millis",
+					millis(percentile(sorted, 99)), "maxMillis", millis(sorted.isEmpty() ? 0 : sorted.get(sorted.size() - 1)), "reconnects",
+					reconnects);
 		}
 
 		void assertComplete(int count) throws Exception {

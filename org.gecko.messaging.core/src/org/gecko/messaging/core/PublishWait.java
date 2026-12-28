@@ -18,6 +18,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ScheduledFuture;
+import java.util.function.BooleanSupplier;
 import java.util.concurrent.TimeUnit;
 
 import org.gecko.messaging.api.MessagingException;
@@ -39,12 +40,14 @@ final class PublishWait {
 		final SimpleMessageContext context;
 		final ByteBuffer payload;
 		final Deferred<Void> result;
+		final BooleanSupplier wanted;
 		ScheduledFuture<?> timeout;
 
-		Waiting(SimpleMessageContext context, ByteBuffer payload, Deferred<Void> result) {
+		Waiting(SimpleMessageContext context, ByteBuffer payload, Deferred<Void> result, BooleanSupplier wanted) {
 			this.context = context;
 			this.payload = payload;
 			this.result = result;
+			this.wanted = wanted;
 		}
 
 	}
@@ -88,9 +91,17 @@ final class PublishWait {
 		return maxBytes;
 	}
 
-	/** @return whether messages wait: a new publish must queue behind them */
+	/** @return how long a publish waits for the connection, in ms */
+	long timeout() {
+		return timeout;
+	}
+
+	/**
+	 * @return whether messages wait or one of them is just being handed over: a new publish must
+	 *         queue behind them
+	 */
 	synchronized boolean hasWaiting() {
-		return !waiting.isEmpty();
+		return !waiting.isEmpty() || sending;
 	}
 
 	/** @return the number of waiting messages */
@@ -103,10 +114,11 @@ final class PublishWait {
 	 *
 	 * @param context the context, checked
 	 * @param payload the payload
+	 * @param wanted whether the message is still wanted when it can go out, {@code null} for always
 	 * @return the promise of the hand-over
 	 */
-	Promise<Void> offer(SimpleMessageContext context, ByteBuffer payload) {
-		Waiting w = new Waiting(context, payload, instance.promises().deferred());
+	Promise<Void> offer(SimpleMessageContext context, ByteBuffer payload, BooleanSupplier wanted) {
+		Waiting w = new Waiting(context, payload, instance.promises().deferred(), wanted);
 		synchronized (this) {
 			if (closed != null) {
 				return instance.promises().failed(new MessagingException("Messaging instance " + instance.getName() + " " + closed));
@@ -158,6 +170,12 @@ final class PublishWait {
 				bytes -= w.payload.remaining();
 			}
 			w.timeout.cancel(false);
+			if (w.wanted != null && !w.wanted.getAsBoolean()) {
+				instance.releaseSend();
+				w.result.fail(new MessagingException("Messaging instance " + instance.getName()
+						+ ": the message was withdrawn while it waited for the connection"));
+				continue;
+			}
 			Promise<Void> p = instance.send(w.context, w.payload);
 			p.onResolve(instance::releaseSend);
 			w.result.resolveWith(p);

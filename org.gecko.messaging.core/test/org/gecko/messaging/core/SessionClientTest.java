@@ -17,16 +17,20 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.*;
 
+import java.util.concurrent.atomic.AtomicInteger;
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 
+import org.gecko.messaging.api.Message;
 import org.gecko.messaging.api.MessagingException;
 import org.gecko.messaging.api.replyto.MessagingSession;
 import org.gecko.messaging.api.runtime.ConnectionState;
@@ -35,6 +39,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.osgi.util.promise.Deferred;
 import org.osgi.util.promise.Promise;
+import org.osgi.util.pushstream.PushStream;
 import org.osgi.util.pushstream.PushStreamProvider;
 
 /**
@@ -105,7 +110,7 @@ class SessionClientTest {
 		failed(1);
 		assertEnded();
 		assertThat(received).containsExactly("v0", "v1");
-		assertThat(failure.get()).isInstanceOf(MessagingException.class);
+		assertThat(awaitFailure()).isInstanceOf(MessagingException.class);
 		assertThat(session.closed().getFailure()).isInstanceOf(MessagingException.class);
 	}
 
@@ -182,7 +187,7 @@ class SessionClientTest {
 		assertThat(session.closed().isDone()).as("the missing value may still come").isFalse();
 		assertEnded();
 		assertThat(received).containsExactly("v0", "v2");
-		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("2 of 3 messages");
+		assertThat(awaitFailure()).isInstanceOf(MessagingException.class).hasMessageContaining("2 of 3 messages");
 		assertThat(session.closed().getFailure()).isSameAs(failure.get());
 	}
 
@@ -192,7 +197,7 @@ class SessionClientTest {
 		value("v0");
 		close(0, 2);
 		assertEnded();
-		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("1 of 2 messages");
+		assertThat(awaitFailure()).isInstanceOf(MessagingException.class).hasMessageContaining("1 of 2 messages");
 	}
 
 	@Test
@@ -237,7 +242,7 @@ class SessionClientTest {
 		deliver(1, session.getSessionId(), "",
 				Map.of(HEADER_SESSION, "close", HEADER_REPLY_ERROR, "failed", HEADER_SESSION_COUNT, 5));
 		assertEnded();
-		assertThat(failure.get()).isInstanceOf(MessagingException.class).hasMessageContaining("The responder failed");
+		assertThat(awaitFailure()).isInstanceOf(MessagingException.class).hasMessageContaining("The responder failed");
 	}
 
 	@Test
@@ -280,6 +285,242 @@ class SessionClientTest {
 				.containsExactly("a", "b", DEFAULT_REPLY_CHANNEL_PREFIX + "c", "c", "d");
 	}
 
+	/** Sent without credit, a session filled the buffer of the handler and held the thread of the protocol. */
+	@Test
+	void aMessageBeyondTheCreditOfTheResponderIsNotSent() throws Exception {
+		credit(2);
+		assertThat(session.send(message("1")).getFailure()).isNull();
+		assertThat(session.send(message("2")).getFailure()).isNull();
+
+		assertThat(session.send(message("3")).getFailure()).as("two granted, two sent").hasMessageContaining("no credit");
+
+		credit(2); // repeated: a total, not two more
+		assertThat(session.send(message("3")).getFailure()).hasMessageContaining("no credit");
+		credit(3);
+		assertThat(session.send(message("3")).getFailure()).isNull();
+		assertThat(sentToResponder()).isEqualTo(3);
+	}
+
+	@Test
+	void aStreamSentWaitsForTheCreditOfTheResponder() throws Exception {
+		credit(1);
+		CompletableFuture<Promise<Long>> sent = CompletableFuture.supplyAsync(
+				() -> session.send(new PushStreamProvider().streamOf(Stream.of("1", "2", "3").map(this::message))));
+		await(() -> sentToResponder() == 1);
+		Thread.sleep(200);
+		assertThat(sentToResponder()).as("one granted").isEqualTo(1);
+
+		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "ping", HEADER_SESSION_GRANTED, 3));
+
+		assertThat(sent.get(5, TimeUnit.SECONDS).getValue()).as("a ping repeats the grant").isEqualTo(3);
+		assertThat(sentToResponder()).isEqualTo(3);
+	}
+
+	@Test
+	void aStreamWaitingForCreditFailsWhenTheSessionEnds() throws Exception {
+		credit(1);
+		CompletableFuture<Promise<Long>> sent = CompletableFuture.supplyAsync(
+				() -> session.send(new PushStreamProvider().streamOf(Stream.of("1", "2").map(this::message))));
+		await(() -> sentToResponder() == 1);
+
+		session.close();
+
+		assertThat(sent.get(5, TimeUnit.SECONDS).getFailure()).isNotNull();
+	}
+
+	/** A grant was an increment in a message sent once: lost, the responder waited for ever. */
+	@Test
+	void theCreditGrantedToTheResponderIsATotalRepeatedWithEveryControlMessage() throws Exception {
+		receive(0);
+		await(() -> control("ready") != null);
+		long window = number(control("ready").getHeaders().get(HEADER_SESSION_GRANTED));
+		assertThat(window).as("the receive buffer").isPositive();
+
+		for (int i = 0; i < window / 2; i++) {
+			value("v" + i);
+		}
+
+		await(() -> control("credit") != null);
+		assertThat(number(control("credit").getHeaders().get(HEADER_SESSION_GRANTED))).as("taken and the window")
+				.isEqualTo(window + window / 2);
+		// the responder never got it: the ping of a silent session says it again
+		await(() -> control("ping") != null);
+		assertThat(number(control("ping").getHeaders().get(HEADER_SESSION_GRANTED))).isGreaterThanOrEqualTo(window + window / 2);
+	}
+
+	/**
+	 * A responder that knows no totals adds up {@code replysessioncredit}: it must stay the
+	 * increment it always was, or such a responder stops after the first window.
+	 */
+	@Test
+	void aResponderThatKnowsNoTotalsGetsIncrementsUnderTheOldName() throws Exception {
+		receive(0);
+		await(() -> control("ready") != null);
+		long window = number(control("ready").getHeaders().get(HEADER_SESSION_GRANTED));
+		assertThat(number(control("ready").getHeaders().get(HEADER_SESSION_CREDIT))).as("the first increment").isEqualTo(window);
+
+		for (int i = 0; i < window; i++) {
+			value("v" + i);
+		}
+		await(() -> received.size() == window);
+
+		// the last credit message goes out after the application took the last value
+		await(() -> increments() == 2 * window);
+		assertThat(increments()).as("the increments add up to the total").isEqualTo(2 * window);
+		await(() -> control("ping") != null);
+		assertThat(control("ping").getHeaders()).as("a ping is not counted by such a responder").doesNotContainKey(HEADER_SESSION_CREDIT);
+	}
+
+	/**
+	 * A ping told the total and with it put off the next credit message. A responder that knows
+	 * no totals learnt nothing from the ping: with a reader slower than half a window per ping it
+	 * never got credit again and stood still after the first window.
+	 */
+	@Test
+	void aPingDoesNotPutOffTheCreditOfAResponderThatKnowsNoTotals() throws Exception {
+		receive(0);
+		await(() -> control("ready") != null);
+		long window = number(control("ready").getHeaders().get(HEADER_SESSION_CREDIT));
+		for (int i = 0; i < window / 2 - 1; i++) {
+			value("v" + i);
+		}
+		await(() -> received.size() == window / 2 - 1);
+		await(() -> control("ping") != null);
+		assertThat(control("credit")).as("not yet half the window").isNull();
+
+		value("last of the half");
+
+		await(() -> control("credit") != null);
+		assertThat(number(control("credit").getHeaders().get(HEADER_SESSION_CREDIT))).isEqualTo(window / 2);
+	}
+
+	/**
+	 * A message of a session was acknowledged when the application took it. Unread ones filled the
+	 * window of the broker (20 with mosquitto), and nothing else arrived on the connection. The
+	 * credit bounds them to the buffer already.
+	 */
+	@Test
+	void theMessagesOfASessionWithCreditAreAcknowledgedWhenTheyReachTheBuffer() throws Exception {
+		CountDownLatch release = new CountDownLatch(1);
+		session.receive().forEach(m -> {
+			try {
+				release.await();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		});
+		await(() -> control("ready") != null);
+		AtomicInteger acknowledged = new AtomicInteger();
+		SubscriptionHandle h = subscriptions.get(1);
+		for (int i = 0; i < 30; i++) {
+			SimpleMessageContextBuilder b = new SimpleMessageContextBuilder().channel(h.channel());
+			h.deliver(b.correlationId(session.getSessionId()).buildSimple(), new byte[0], new Acknowledger() {
+				@Override
+				public void acknowledge() {
+					acknowledged.incrementAndGet();
+				}
+
+				@Override
+				public void reject(boolean requeue) {
+					// not expected
+				}
+			});
+		}
+
+		assertThat(acknowledged).as("30 delivered, the application holds the first").hasValue(30);
+		release.countDown();
+	}
+
+	@Test
+	void theOpenTellsTheResponderThatThisEndKnowsTotals() {
+		assertThat(number(published.get(0).getHeaders().get(HEADER_SESSION_GRANTED))).isZero();
+	}
+
+	/** The accept of the set-up names no credit, as that of a responder that knows none. */
+	@Test
+	void aResponderThatGrantsNothingIsSentToWithoutCredit() throws Exception {
+		for (int i = 0; i < 500; i++) {
+			assertThat(session.send(message("m" + i)).getFailure()).isNull();
+		}
+		// an increment is nothing a responder grants with
+		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "credit", HEADER_SESSION_CREDIT, 1));
+		assertThat(session.send(message("more")).getFailure()).isNull();
+	}
+
+	@Test
+	void aRequesterWhoseBufferDropsNamesNoCredit() throws Exception {
+		stop();
+		subscriptions.clear();
+		published.clear();
+		open("DISCARD_OLDEST");
+		assertThat(number(published.get(0).getHeaders().get(HEADER_SESSION_GRANTED))).as("the mark in open, no limit").isZero();
+		receive(0);
+		await(() -> control("ready") != null);
+		assertThat(control("ready").getHeaders()).doesNotContainKey(HEADER_SESSION_GRANTED).doesNotContainKey(HEADER_SESSION_CREDIT);
+	}
+
+	/** The promises of a session never settled when its instance stopped. */
+	@Test
+	void aSessionEndsWithAFailureWhenItsInstanceStops() throws Exception {
+		receive(0);
+		Promise<MessagingSession> notAccepted = SessionClient.open(instance, instance.newBuilder().channel("s").buildMessage(),
+				instance.newBuilder().channel("s").buildContext());
+
+		instance.stop();
+
+		assertThat(session.closed().getFailure()).as("the session").hasMessageContaining("stopped");
+		assertThat(notAccepted.getFailure()).as("a session not yet accepted").isNotNull();
+		session.close(); // must not throw: the scheduler is gone
+	}
+
+	/** An endless stream went on publishing to a responder that had left, and its promise resolved. */
+	@Test
+	void aStreamSentEndsWithTheSession() throws Exception {
+		AtomicBoolean sourceClosed = new AtomicBoolean();
+		PushStream<Message> endless = new PushStreamProvider().streamOf(Stream.generate(() -> {
+			pause(1);
+			return message("more");
+		})).onClose(() -> sourceClosed.set(true));
+		CompletableFuture<Promise<Long>> sent = CompletableFuture.supplyAsync(() -> session.send(endless));
+		await(() -> sentToResponder() > 3);
+
+		close(0);
+
+		assertThat(sent.get(5, TimeUnit.SECONDS).getFailure()).as("the promise of the send").isNotNull();
+		await(sourceClosed::get);
+		long after = sentToResponder();
+		Thread.sleep(100);
+		assertThat(sentToResponder()).as("nothing more goes to the responder").isEqualTo(after);
+	}
+
+	private void credit(long total) {
+		deliver(0, session.getSessionId(), "", Map.of(HEADER_SESSION, "credit", HEADER_SESSION_GRANTED, total));
+	}
+
+	private Message message(String text) {
+		return instance.newBuilder().content(ByteBuffer.wrap(text.getBytes(UTF_8))).buildMessage();
+	}
+
+	/** @return the messages of the application sent to the responder */
+	private long sentToResponder() {
+		return published.stream().skip(1).filter(c -> c.getHeaders().get(HEADER_SESSION) == null).count();
+	}
+
+	/** @return the last control message of that kind sent to the responder, {@code null} for none */
+	private SimpleMessageContext control(String kind) {
+		SimpleMessageContext found = null;
+		for (SimpleMessageContext c : published) {
+			if (kind.equals(c.getHeaders().get(HEADER_SESSION))) {
+				found = c;
+			}
+		}
+		return found;
+	}
+
+	private static long number(Object value) {
+		return Long.parseLong(String.valueOf(value));
+	}
+
 	private void receive(long millisPerMessage) throws Exception {
 		session.receive().onError(failure::set).onClose(streamEnded::countDown).forEach(m -> {
 			received.add(new String(SimpleMessage.bytes(m), UTF_8));
@@ -295,8 +536,26 @@ class SessionClientTest {
 		}
 	}
 
+	/**
+	 * The failure of the receive stream. A stream runs its close callback before its error callback:
+	 * right after the end the failure may not be set yet.
+	 */
+	private Throwable awaitFailure() throws InterruptedException {
+		long end = System.currentTimeMillis() + 2000;
+		while (failure.get() == null && System.currentTimeMillis() < end) {
+			Thread.sleep(2);
+		}
+		return failure.get();
+	}
+
 	private void assertEnded() throws InterruptedException {
 		assertThat(streamEnded.await(10, TimeUnit.SECONDS)).as("the receive stream ends").isTrue();
+	}
+
+	/** @return what the increments sent to the responder add up to */
+	private long increments() {
+		return published.stream().filter(c -> c.getHeaders().get(HEADER_SESSION_CREDIT) != null)
+				.mapToLong(c -> number(c.getHeaders().get(HEADER_SESSION_CREDIT))).sum();
 	}
 
 	private void value(String text) {

@@ -19,6 +19,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -43,6 +45,8 @@ import org.gecko.messaging.core.SubscriptionHandle;
 public final class InMemoryBroker {
 
 	private static final Map<String, InMemoryBroker> BROKERS = new ConcurrentHashMap<>();
+	/** How long the delivering thread of an idle broker stays. */
+	private static final long IDLE_MILLIS = 2_000;
 
 	private final String name;
 	private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
@@ -134,11 +138,15 @@ public final class InMemoryBroker {
 
 	private InMemoryBroker(String name) {
 		this.name = name;
-		this.delivery = Executors.newSingleThreadExecutor(r -> {
+		// one thread, for the order; it ends when idle, so that a broker nobody uses any more keeps
+		// no thread, and with it no class loader of a bundle that was stopped
+		ThreadPoolExecutor one = new ThreadPoolExecutor(1, 1, IDLE_MILLIS, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(), r -> {
 			Thread t = new Thread(r, "memory-broker-" + name);
 			t.setDaemon(true);
 			return t;
 		});
+		one.allowCoreThreadTimeOut(true);
+		this.delivery = one;
 	}
 
 	/**

@@ -87,6 +87,10 @@ public final class SubscriptionHandle {
 	final Set<AcknowledgeSupport> openAcknowledgements = ConcurrentHashMap.newKeySet();
 	/** Delivers one message at a time into the sink. */
 	final ReentrantLock deliveryLock = new ReentrantLock();
+	/** Orders subscribing on the broker, the restore after a connect and closing. */
+	final Object brokerLock = new Object();
+	/** The connection of the instance the subscription was made on, {@code 0} for none. Guarded by brokerLock. */
+	long subscribedOn;
 	private volatile boolean connected;
 	private volatile boolean closed;
 	private volatile Object attachment;
@@ -201,7 +205,7 @@ public final class SubscriptionHandle {
 		this.connected = connected;
 	}
 
-	boolean markClosed() {
+	synchronized boolean markClosed() {
 		if (closed) {
 			return false;
 		}

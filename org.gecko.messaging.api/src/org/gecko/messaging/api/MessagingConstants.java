@@ -287,11 +287,22 @@ public final class MessagingConstants {
 	public static final String HEADER_SESSION_REASON = "replysessionreason";
 
 	/**
-	 * Header of a {@code ready} and a {@code credit} control message of a duplex session: the
-	 * messages the requester grants the responder, first in all, then as many more as it took. A
-	 * responder without it in {@code ready} sends without credit.
+	 * Header of the {@code ready} and {@code credit} control messages of the requester of a duplex
+	 * session: the messages the responder may send in addition to those granted before. An
+	 * increment, for responders that do not know {@link #HEADER_SESSION_GRANTED}; who knows that
+	 * header reads it instead.
 	 */
 	public static final String HEADER_SESSION_CREDIT = "replysessioncredit";
+
+	/**
+	 * Header of the control messages of a duplex session: the messages of the application the
+	 * other side may have sent in all, counted from the start of the session. A total, not an
+	 * increment: it may be repeated, and one lost on the way is made up by the next. Only a value
+	 * above {@code 0} is a limit; a side that never gets one sends without credit. On {@code open}
+	 * the value {@code 0} tells the responder that the requester knows this header and keeps to
+	 * the credit the responder grants.
+	 */
+	public static final String HEADER_SESSION_GRANTED = "replysessiongranted";
 
 	/**
 	 * Header of a responder's {@code close}: the messages of its stream it sent before, so that the

@@ -38,8 +38,10 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -57,6 +59,7 @@ import org.gecko.messaging.api.replyto.ReplyToPublisher;
 import org.gecko.messaging.api.runtime.ConnectionEvent;
 import org.gecko.messaging.api.runtime.ConnectionListener;
 import org.gecko.messaging.api.runtime.ConnectionState;
+import org.gecko.messaging.core.SendWindow.Room;
 import org.gecko.messaging.core.memory.InMemoryBroker;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.ServiceReference;
@@ -126,22 +129,23 @@ public abstract class AbstractMessagingInstance {
 	private final MessageContext defaultContext;
 	/** How messages go on the wire, chosen in {@link #prepare()}. */
 	private volatile CloudEventBinding cloudEvents = CloudEventBinding.NONE;
-	/** The send window of the stream publishes, see {@link #acquireSend()}. */
-	private final Object sendLock = new Object();
-	/** Guarded by sendLock. */
-	private int streamOutstanding;
-	/** Control messages waiting for room in the send window, before any stream. Guarded by sendLock. */
-	private final Deque<Control> waitingControls = new ArrayDeque<>();
+	/** Held for writing while one connection is replaced by the next, for reading by who subscribes. */
+	private final ReentrantReadWriteLock connecting = new ReentrantReadWriteLock();
+	/** Counts the connections made: a subscription is made once on each. Written under stateLock. */
+	private volatile long connection;
+	/** The send window: every message handed to the protocol is counted there. */
+	private final SendWindow sendWindow;
 
-	/** A control message that waits for room in the send window. */
-	private record Control(Message message, MessageContext context, Deferred<Void> result) {
+	/** A message checked for publishing. */
+	private record Checked(SimpleMessageContext context, ByteBuffer payload) {
 	}
+
 	private final AtomicLong streamPublishFailures = new AtomicLong();
 	/** Single publishes waiting for the connection, {@code publishAwaitConnection}. */
 	private final PublishWait publishWait;
 	/** Stream publishes waiting for the connection wait on it, {@code streamPublishAwaitConnection}. */
 	private final Object connectedSignal = new Object();
-	private final CloudEventBinding.Wire wire = this::doPublish;
+	private final CloudEventBinding.Wire wire = this::publishOnWire;
 
 	private final ReconnectBackoff backoff;
 	private final Object stateLock = new Object();
@@ -235,6 +239,13 @@ public abstract class AbstractMessagingInstance {
 		this.defaultContext = config.defaultContext();
 		this.replyTo = new ReplyToSupport(this);
 		this.publishWait = new PublishWait(this, config);
+		this.sendWindow = new SendWindow(config.name(), this::protocolSendWindow, () -> (int) Math.min(Integer.MAX_VALUE,
+				Math.max(1, config.number("publishWindow", 100))), publishWait.maxMessages(), publishWait.maxBytes(), promises,
+				this::handOver, () -> {
+					if (publishWait.enabled() && publishWait.hasWaiting()) {
+						publishWait.send();
+					}
+				});
 	}
 
 	private static ThreadFactory threads(String prefix) {
@@ -392,6 +403,20 @@ public abstract class AbstractMessagingInstance {
 	 */
 	protected String defaultQueuePolicy() {
 		return "BLOCK";
+	}
+
+	/**
+	 * Hands a message to the protocol as it goes on the wire. The limit of the protocol is checked
+	 * here once more: a structured CloudEvent is larger than the payload checked at the publish, by
+	 * its attributes and, for binary data, by a third. Sent, the receiver dropped it or closed the
+	 * connection, and the publisher was told nothing.
+	 */
+	private Promise<Void> publishOnWire(SimpleMessageContext context, ByteBuffer payload) throws Exception {
+		long max = maxMessageSize();
+		if (max > 0 && payload.remaining() > max) {
+			throw new MessagingException("The message of " + payload.remaining() + " bytes as it goes on the wire exceeds the limit of " + max);
+		}
+		return doPublish(context, payload);
 	}
 
 	/**
@@ -553,9 +578,12 @@ public abstract class AbstractMessagingInstance {
 	 * @param listener the listener; told the current state at once
 	 */
 	public void addConnectionListener(ConnectionListener listener) {
-		listeners.add(listener);
-		ConnectionEvent current = new ConnectionEvent(config.name(), null, state, false, false, System.currentTimeMillis(), null);
-		events.execute(() -> notifyListener(listener, current));
+		synchronized (stateLock) {
+			// with the state: the listener hears every change after the state it is told here
+			listeners.add(listener);
+			ConnectionEvent current = new ConnectionEvent(config.name(), null, state, false, false, System.currentTimeMillis(), null);
+			events.execute(() -> notifyListener(listener, current));
+		}
 	}
 
 	/**
@@ -594,6 +622,7 @@ public abstract class AbstractMessagingInstance {
 		OsgiBinding binding = osgi;
 		setState(ConnectionState.CLOSED, false, false, null);
 		publishWait.failAll("is stopped");
+		sendWindow.failAll("is stopped");
 		signalConnected();
 		if (binding != null) {
 			binding.unregister();
@@ -657,35 +686,51 @@ public abstract class AbstractMessagingInstance {
 			pendingConnect = null;
 		}
 		boolean sessionPresent;
-		try {
-			safeDisconnect();
-			sessionPresent = doConnect(config.connectTimeout());
-		} catch (Throwable t) {
-			safeDisconnect();
-			if (isFatal(t)) {
-				giveUp(t);
-				return;
-			}
-			LOG.log(Level.FINE, "Connect attempt of " + config.name() + " failed", t);
-			scheduleReconnect(t);
-			return;
-		}
 		boolean reconnect;
 		ConnectionState previous;
-		synchronized (stateLock) {
-			if (stopped) {
+		Throwable failed = null;
+		// No subscription is made on the broker while one connection is replaced by the next:
+		// it would not be known which of the two it was made on. What is added meanwhile is
+		// restored below.
+		connecting.writeLock().lock();
+		try {
+			try {
 				safeDisconnect();
+				sessionPresent = doConnect(config.connectTimeout());
+			} catch (Throwable t) {
+				safeDisconnect();
+				failed = t;
+				sessionPresent = false;
+			}
+			synchronized (stateLock) {
+				if (failed == null && stopped) {
+					safeDisconnect();
+					return;
+				}
+				previous = state;
+				reconnect = everConnected;
+				if (failed == null) {
+					connectedAt = System.nanoTime();
+					everConnected = true;
+					if (reconnect) {
+						reconnects++;
+					}
+					state = ConnectionState.CONNECTED;
+					connection++;
+					unannounced = previous;
+				}
+			}
+		} finally {
+			connecting.writeLock().unlock();
+		}
+		if (failed != null) {
+			if (isFatal(failed)) {
+				giveUp(failed);
 				return;
 			}
-			connectedAt = System.nanoTime();
-			previous = state;
-			reconnect = everConnected;
-			everConnected = true;
-			if (reconnect) {
-				reconnects++;
-			}
-			state = ConnectionState.CONNECTED;
-			unannounced = previous;
+			LOG.log(Level.FINE, "Connect attempt of " + config.name() + " failed", failed);
+			scheduleReconnect(failed);
+			return;
 		}
 		// restore before telling anyone: a listener that re-synchronises on a reconnect must
 		// find the subscriptions in place
@@ -694,8 +739,12 @@ public abstract class AbstractMessagingInstance {
 				continue;
 			}
 			try {
-				doSubscribe(h);
-				h.setConnected(true);
+				connecting.readLock().lock();
+				try {
+					subscribeOnce(h);
+				} finally {
+					connecting.readLock().unlock();
+				}
 			} catch (Exception e) {
 				if (state != ConnectionState.CONNECTED || !linkUp()) {
 					// lost again: the subscriptions stay, the next attempt restores them
@@ -715,12 +764,12 @@ public abstract class AbstractMessagingInstance {
 			}
 			ready = true;
 			unannounced = null;
+			// CONNECTING on the first connect, DISCONNECTED on a reconnect
+			fire(previous, ConnectionState.CONNECTED, reconnect, sessionPresent, null);
 		}
 		signalConnected();
 		// what waited for the connection goes out before anything published later
 		publishWait.send();
-		// CONNECTING on the first connect, DISCONNECTED on a reconnect
-		fire(previous, ConnectionState.CONNECTED, reconnect, sessionPresent, null);
 	}
 
 	private void safeDisconnect() {
@@ -756,6 +805,7 @@ public abstract class AbstractMessagingInstance {
 		safeDisconnect();
 		setState(ConnectionState.CLOSED, false, false, cause);
 		publishWait.failAll("gave up connecting: " + cause);
+		sendWindow.failAll("gave up connecting: " + cause);
 		signalConnected();
 		for (SubscriptionHandle h : new ArrayList<>(subscriptions)) {
 			closeSubscription(h, cause);
@@ -787,12 +837,12 @@ public abstract class AbstractMessagingInstance {
 			unannounced = null;
 			state = back != null ? back : ConnectionState.DISCONNECTED;
 			ready = false;
+			if (back == null) {
+				fire(ConnectionState.CONNECTED, ConnectionState.DISCONNECTED, false, false, cause);
+			}
 		}
 		for (SubscriptionHandle h : subscriptions) {
 			h.setConnected(false);
-		}
-		if (back == null) {
-			fire(ConnectionState.CONNECTED, ConnectionState.DISCONNECTED, false, false, cause);
 		}
 		synchronized (stateLock) {
 			// the backoff starts over only after a connection that held; one that drops at once
@@ -843,10 +893,15 @@ public abstract class AbstractMessagingInstance {
 			}
 			state = newState;
 			ready = false;
+			fire(old, newState, reconnect, sessionPresent, cause);
 		}
-		fire(old, newState, reconnect, sessionPresent, cause);
 	}
 
+	/**
+	 * Hands an event to the listeners. Called under stateLock, with the change of the state: the
+	 * events are queued in the order of the changes, and the last one told is the state. The
+	 * listeners run later, on the thread of the callbacks.
+	 */
 	private void fire(ConnectionState previous, ConnectionState now, boolean reconnect, boolean sessionPresent, Throwable cause) {
 		ConnectionEvent e = new ConnectionEvent(config.name(), previous, now, reconnect, sessionPresent, System.currentTimeMillis(), cause);
 		LOG.fine(() -> "Messaging instance " + config.name() + ": " + previous + " -> " + now + (reconnect ? " (reconnect)" : ""));
@@ -858,7 +913,8 @@ public abstract class AbstractMessagingInstance {
 	private static void notifyListener(ConnectionListener l, ConnectionEvent e) {
 		try {
 			l.connectionChanged(e);
-		} catch (RuntimeException ex) {
+		} catch (RuntimeException | Error ex) {
+			// an Error too (a class of the listener not found): the other listeners still hear
 			LOG.log(Level.WARNING, "A connection listener failed", ex);
 		}
 	}
@@ -913,35 +969,110 @@ public abstract class AbstractMessagingInstance {
 	 * @return the promise of the hand-over
 	 */
 	public Promise<Void> publish(Message message, MessageContext context) {
+		return publish(message, context, Room.NONE, null);
+	}
+
+	/**
+	 * Publishes a message that is of use for a time only, as a request is until its reply timeout:
+	 * should it wait, for the connection or for room in the send window, and not be wanted any
+	 * more when it could go out, it fails instead of going out.
+	 *
+	 * @param message the message
+	 * @param context the context
+	 * @param wanted whether the message is still wanted
+	 * @return the promise of the hand-over
+	 */
+	Promise<Void> publishWhile(Message message, MessageContext context, BooleanSupplier wanted) {
+		return publish(message, context, Room.NONE, wanted);
+	}
+
+	/**
+	 * Publishes a message of a stream, for which {@link #acquireSend()} took room in the send
+	 * window. The room is given back when the promise resolves.
+	 *
+	 * @param message the message
+	 * @param context the context
+	 * @return the promise of the hand-over
+	 */
+	Promise<Void> publishAcquired(Message message, MessageContext context) {
+		return publish(message, context, Room.STREAM, null);
+	}
+
+	private Promise<Void> publish(Message message, MessageContext context, Room held, BooleanSupplier wanted) {
+		Checked checked;
 		try {
-			requireNonNull(message, "message");
-			MessageContext ctx = context != null ? context : message.getContext();
-			if (ctx == null) {
-				ctx = defaultContext;
-			}
-			if (ctx == null || ctx.getChannel() == null) {
-				ctx = mergeDefaultChannel(ctx);
-			}
-			features.checkPublish(ctx);
-			checkProtocol(ctx, true);
-			ByteBuffer payload = message.payload();
-			long max = maxMessageSize();
-			if (max > 0 && payload.remaining() > max) {
-				throw new MessagingException("The payload of " + payload.remaining() + " bytes exceeds the limit of " + max);
-			}
-			SimpleMessageContext simple = SimpleMessageContextBuilder.toSimple(ctx);
+			checked = check(message, context);
+		} catch (Exception e) {
+			sendWindow.release(held);
+			return promises.failed(e);
+		}
+		return handOver(checked.context(), checked.payload(), held, wanted);
+	}
+
+	private Checked check(Message message, MessageContext context) {
+		requireNonNull(message, "message");
+		MessageContext ctx = context != null ? context : message.getContext();
+		if (ctx == null) {
+			ctx = defaultContext;
+		}
+		if (ctx == null || ctx.getChannel() == null) {
+			ctx = mergeDefaultChannel(ctx);
+		}
+		features.checkPublish(ctx);
+		checkProtocol(ctx, true);
+		ByteBuffer payload = message.payload();
+		long max = maxMessageSize();
+		if (max > 0 && payload.remaining() > max) {
+			throw new MessagingException("The payload of " + payload.remaining() + " bytes exceeds the limit of " + max);
+		}
+		return new Checked(SimpleMessageContextBuilder.toSimple(ctx), payload);
+	}
+
+	/**
+	 * The one place that decides where a checked message goes and that accounts its room in the
+	 * send window: room is held exactly while the protocol has the message. A message that waits
+	 * for the connection gives its room back and takes room again when it goes out; a single
+	 * publish takes room here if the protocol has a send window of its own, and waits for it,
+	 * bounded, if there is none.
+	 *
+	 * @param context the context, checked
+	 * @param payload the payload
+	 * @param held the room the caller took for the message
+	 * @param wanted whether the message is still wanted should it wait, {@code null} for always
+	 * @return the promise of the hand-over
+	 */
+	private Promise<Void> handOver(SimpleMessageContext context, ByteBuffer payload, Room held, BooleanSupplier wanted) {
+		Room room = held;
+		try {
 			// waiting is ready-based: a message must not overtake the restore of the subscriptions
 			if (state != ConnectionState.CONNECTED || publishWait.enabled() && (!ready || publishWait.hasWaiting())) {
 				// a message published later never overtakes one waiting for the connection
 				if (publishWait.enabled() && state != ConnectionState.CLOSED) {
-					return publishWait.offer(simple, payload);
+					Promise<Void> waiting = publishWait.offer(context, payload, wanted);
+					// after the offer: what is handed over next queues behind this message
+					room = Room.NONE;
+					sendWindow.release(held);
+					return waiting;
 				}
 				if (state != ConnectionState.CONNECTED) {
 					throw new MessagingException("Messaging instance " + config.name() + " is not connected (" + state + ")");
 				}
 			}
-			return send(simple, payload);
+			if (room == Room.NONE && sendWindow.limited()) {
+				Promise<Void> waiting = sendWindow.acquireOrWait(context, payload, Room.SINGLE, wanted);
+				if (waiting != null) {
+					return waiting;
+				}
+				room = Room.SINGLE;
+			}
+			Room taken = room;
+			Promise<Void> p = send(context, payload);
+			if (taken != Room.NONE) {
+				p.onResolve(() -> sendWindow.release(taken));
+			}
+			return p;
 		} catch (Exception e) {
+			sendWindow.release(room);
 			return promises.failed(e);
 		}
 	}
@@ -1002,38 +1133,58 @@ public abstract class AbstractMessagingInstance {
 		return Integer.MAX_VALUE;
 	}
 
+	/** {@link #acquireSend()}: room was taken. */
+	static final int ACQUIRED = 0;
+	/** {@link #acquireSend()}: the instance stopped meanwhile. */
+	static final int STOPPED = 1;
+	/** {@link #acquireSend()}: the instance did not connect within {@code publishAwaitConnection}. */
+	static final int NOT_CONNECTED = 2;
+
 	/**
-	 * Waits for room in the send window shared by the stream publishes of the instance.
+	 * Waits for room in the send window for a message of a stream publish. Streams go last: with
+	 * {@code publishAwaitConnection} the stream waits for the connection, at most that long, and
+	 * for the messages waiting for it; and it waits while messages wait for room.
 	 *
-	 * @return {@code false} if the instance stopped meanwhile
+	 * @return {@link #ACQUIRED}, {@link #STOPPED} or {@link #NOT_CONNECTED}
 	 * @throws InterruptedException if interrupted
 	 */
-	boolean acquireSend() throws InterruptedException {
-		synchronized (sendLock) {
-			while (streamOutstanding >= publishWindow() || !waitingControls.isEmpty()) {
-				if (isStopped()) {
-					return false;
-				}
-				sendLock.wait(100);
+	int acquireSend() throws InterruptedException {
+		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(publishWait.timeout());
+		while (true) {
+			if (isStopped()) {
+				return STOPPED;
 			}
-			streamOutstanding++;
-			return true;
+			boolean behind = false;
+			if (publishWait.enabled() && state != ConnectionState.CLOSED) {
+				if (!ready) {
+					if (System.nanoTime() - deadline >= 0) {
+						return NOT_CONNECTED;
+					}
+					synchronized (connectedSignal) {
+						if (!ready && !isStopped()) {
+							connectedSignal.wait(100);
+						}
+					}
+					continue;
+				}
+				// asked outside the send lock: the waiting publishes take it under their own
+				behind = publishWait.hasWaiting();
+			}
+			if (behind) {
+				TimeUnit.MILLISECONDS.sleep(10);
+			} else if (sendWindow.acquire(Room.STREAM, 100)) {
+				return ACQUIRED;
+			}
 		}
 	}
 
 	/**
-	 * Takes room in the send window without waiting.
+	 * Takes room in the send window without waiting, for a message that waited for the connection.
 	 *
 	 * @return {@code false} if the window is full
 	 */
 	boolean tryAcquireSend() {
-		synchronized (sendLock) {
-			if (streamOutstanding >= publishWindow() || !waitingControls.isEmpty()) {
-				return false;
-			}
-			streamOutstanding++;
-			return true;
-		}
+		return sendWindow.tryAcquire(Room.STREAM);
 	}
 
 	/**
@@ -1047,12 +1198,7 @@ public abstract class AbstractMessagingInstance {
 	 * @return the promise of the hand-over
 	 */
 	Promise<Void> publishControl(Message message, MessageContext context) {
-		Control c = new Control(message, context, promises.deferred());
-		synchronized (sendLock) {
-			waitingControls.add(c);
-		}
-		sendControls();
-		return c.result().getPromise();
+		return publishWaiting(message, context, false);
 	}
 
 	/**
@@ -1066,58 +1212,21 @@ public abstract class AbstractMessagingInstance {
 	 * @return the promise of the hand-over
 	 */
 	Promise<Void> publishResponse(Message message, MessageContext context) {
-		Control c = new Control(message, context, promises.deferred());
-		synchronized (sendLock) {
-			int waiting = waitingControls.size();
-			long bytes = waitingControls.stream().mapToLong(w -> w.message().payload().remaining()).sum();
-			if (waiting >= publishWait.maxMessages() || waiting > 0 && bytes + message.payload().remaining() > publishWait.maxBytes()) {
-				return promises.failed(new MessagingException("The send window of messaging instance " + config.name()
-						+ " is full and " + waiting + " messages of " + bytes + " bytes wait already"));
-			}
-			// under the same lock as the check: responses come from several workers at once
-			waitingControls.add(c);
-		}
-		sendControls();
-		return c.result().getPromise();
+		return publishWaiting(message, context, true);
 	}
 
-	/** Sends the waiting control messages the window has room for. */
-	private void sendControls() {
-		while (true) {
-			Control c;
-			synchronized (sendLock) {
-				if (waitingControls.isEmpty() || streamOutstanding >= publishWindow()) {
-					return;
-				}
-				c = waitingControls.poll();
-				streamOutstanding++;
-			}
-			// what waits for the connection takes its own room in the window once it goes out
-			boolean waits = publishWait.enabled() && (!isConnected() || !ready || publishWait.hasWaiting());
-			if (waits) {
-				releaseSend();
-			}
-			Promise<Void> p = publish(c.message(), c.context());
-			if (!waits) {
-				p.onResolve(this::releaseSend);
-			}
-			c.result().resolveWith(p);
+	private Promise<Void> publishWaiting(Message message, MessageContext context, boolean bounded) {
+		try {
+			Checked checked = check(message, context);
+			return sendWindow.inOrder(checked.context(), checked.payload(), Room.STREAM, bounded);
+		} catch (Exception e) {
+			return promises.failed(e);
 		}
 	}
 
-	/**
-	 * A message of a stream publish, a control message, or one that waited for the connection, was
-	 * handed over or failed.
-	 */
+	/** A message that waited for the connection was handed over or failed. */
 	void releaseSend() {
-		synchronized (sendLock) {
-			streamOutstanding--;
-			sendLock.notifyAll();
-		}
-		sendControls();
-		if (publishWait.enabled() && publishWait.hasWaiting()) {
-			publishWait.send();
-		}
+		sendWindow.release(Room.STREAM);
 	}
 
 	/** A message of a stream publish failed and was skipped. */
@@ -1328,17 +1437,46 @@ public abstract class AbstractMessagingInstance {
 		}
 		SubscriptionHandle h = new SubscriptionHandle(this, ctx, sink, internal);
 		subscriptions.add(h);
-		if (state == ConnectionState.CONNECTED) {
+		// asked again now that it is in the set: stop() and giving up end the subscriptions they
+		// find there, and one added behind their back would never end
+		if (stopped || state == ConnectionState.CLOSED) {
+			subscriptions.remove(h);
+			h.markClosed();
+			throw new MessagingException("Messaging instance " + config.name() + " is " + (stopped ? "stopped" : "closed"));
+		}
+		// while a connection is being made the restore after it subscribes what is in the set
+		if (state == ConnectionState.CONNECTED && connecting.readLock().tryLock()) {
 			try {
-				doSubscribe(h);
-				h.setConnected(true);
+				if (state == ConnectionState.CONNECTED) {
+					subscribeOnce(h);
+				}
 			} catch (Exception e) {
 				subscriptions.remove(h);
 				h.markClosed();
 				throw e;
+			} finally {
+				connecting.readLock().unlock();
 			}
 		}
 		return h;
+	}
+
+	/**
+	 * Makes the subscription on the broker unless it is closed or was made on this connection
+	 * already. A new subscription and the restore after a connect both come here for a handle
+	 * added just as the instance connects; only one of them subscribes. Closing takes the same
+	 * lock, so that a closed handle is either not subscribed or unsubscribed again.
+	 */
+	private void subscribeOnce(SubscriptionHandle h) throws Exception {
+		synchronized (h.brokerLock) {
+			long current = connection;
+			if (h.isClosed() || h.subscribedOn == current) {
+				return;
+			}
+			doSubscribe(h);
+			h.subscribedOn = current;
+			h.setConnected(true);
+		}
 	}
 
 	/**
@@ -1352,11 +1490,14 @@ public abstract class AbstractMessagingInstance {
 			return;
 		}
 		subscriptions.remove(h);
-		if (state == ConnectionState.CONNECTED) {
-			try {
-				doUnsubscribe(h);
-			} catch (RuntimeException e) {
-				LOG.log(Level.FINE, "Unsubscribe failed", e);
+		synchronized (h.brokerLock) {
+			// only what was subscribed on this connection is on the broker
+			if (state == ConnectionState.CONNECTED && h.subscribedOn == connection) {
+				try {
+					doUnsubscribe(h);
+				} catch (RuntimeException e) {
+					LOG.log(Level.FINE, "Unsubscribe failed", e);
+				}
 			}
 		}
 		for (AcknowledgeSupport open : new ArrayList<>(h.openAcknowledgements)) {

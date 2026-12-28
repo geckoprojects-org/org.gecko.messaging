@@ -93,6 +93,37 @@ public final class CloudEventCodec {
 		return b.toString();
 	}
 
+	/** The extension attributes the message context fills in the structured mode. */
+	private static final Set<String> CONTEXT = Set.of(EXTENSION_CORRELATION_ID, EXTENSION_REPLY_TO, EXTENSION_CONTENT_ENCODING);
+
+	/**
+	 * Returns the extensions of an event under their attribute names, and refuses what the receiver
+	 * could not read or would read as something else: a name that is an attribute of the event
+	 * itself (in the structured mode also one the message context fills), two names that give the
+	 * same attribute name, and a number that JSON cannot carry. Refused here the publisher learns
+	 * of it; sent, every receiver would drop the message or take the value for the event's own.
+	 */
+	private static Map<String, Object> extensions(CloudEvent ce, boolean structured) {
+		Map<String, Object> checked = new LinkedHashMap<>();
+		for (Map.Entry<String, Object> e : ce.getExtensions().entrySet()) {
+			String name = attributeName(e.getKey());
+			if (CORE.contains(name) || structured && CONTEXT.contains(name)) {
+				throw new MessagingException("The header '" + printable(e.getKey()) + "' takes the name of the CloudEvents attribute '"
+						+ name + "'");
+			}
+			Object v = e.getValue();
+			if (v instanceof Double d && !Double.isFinite(d) || v instanceof Float f && !Float.isFinite(f)) {
+				throw new MessagingException("The header '" + printable(e.getKey()) + "' is no finite number");
+			}
+			if (checked.containsKey(name)) {
+				throw new MessagingException("The header '" + printable(e.getKey()) + "' and another one give the same CloudEvents"
+						+ " attribute name '" + name + "'");
+			}
+			checked.put(name, v);
+		}
+		return checked;
+	}
+
 	/**
 	 * Returns the attributes of a CloudEvent as protocol headers (binary mode). The
 	 * {@code datacontenttype} is left out: it travels as the content type of the protocol.
@@ -110,7 +141,7 @@ public final class CloudEventCodec {
 		putIfSet(h, prefix + "subject", ce.getSubject());
 		putIfSet(h, prefix + "dataschema", ce.getDataSchema());
 		putIfSet(h, prefix + "time", timestamp(ce.getTime()));
-		ce.getExtensions().forEach((k, v) -> h.put(prefix + attributeName(k), v));
+		extensions(ce, false).forEach((k, v) -> h.put(prefix + k, v));
 		return h;
 	}
 
@@ -171,11 +202,8 @@ public final class CloudEventCodec {
 		member(b, EXTENSION_CORRELATION_ID, context.getCorrelationId());
 		member(b, EXTENSION_REPLY_TO, context.getReplyToChannel());
 		member(b, EXTENSION_CONTENT_ENCODING, context.getContentEncoding());
-		for (Map.Entry<String, Object> e : ce.getExtensions().entrySet()) {
-			String name = attributeName(e.getKey());
-			if (CORE.contains(name)) {
-				continue;
-			}
+		for (Map.Entry<String, Object> e : extensions(ce, true).entrySet()) {
+			String name = e.getKey();
 			Object v = e.getValue();
 			if (v instanceof Number || v instanceof Boolean) {
 				comma(b);

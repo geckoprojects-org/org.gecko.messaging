@@ -15,10 +15,13 @@ package org.gecko.messaging.core;
 
 import static org.gecko.messaging.api.MessagingConstants.*;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.osgi.util.promise.Deferred;
 import org.osgi.util.promise.Promise;
@@ -32,6 +35,15 @@ final class ByHandInstance extends AbstractMessagingInstance {
 
 	/** Most unconfirmed publishes, {@link Integer#MAX_VALUE} to confirm all at once. */
 	volatile int window = Integer.MAX_VALUE;
+	/** Run by each publish on the protocol, before it is recorded. */
+	volatile Runnable onPublish;
+	/** Whether the broker can be reached, see {@link #lose()}. */
+	volatile boolean up = true;
+	/** How often each subscription was made on one connection, by handle and connection. */
+	final Map<String, Integer> made = new ConcurrentHashMap<>();
+	/** The subscriptions the broker has on the current connection. */
+	final Set<SubscriptionHandle> onBroker = ConcurrentHashMap.newKeySet();
+	private volatile int connects;
 	private final List<SubscriptionHandle> subscriptions;
 	private final List<SimpleMessageContext> published;
 	private final List<Deferred<Void>> unconfirmed;
@@ -39,7 +51,7 @@ final class ByHandInstance extends AbstractMessagingInstance {
 	ByHandInstance(Map<String, Object> config, List<SubscriptionHandle> subscriptions, List<SimpleMessageContext> published,
 			List<Deferred<Void>> unconfirmed) {
 		super("memory", new MessagingConfiguration(properties(config)),
-				List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_HEADERS, FEATURE_REPLY_TO, FEATURE_REPLY_TO_MANY,
+				List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_HEADERS, FEATURE_ACKNOWLEDGE, FEATURE_REPLY_TO, FEATURE_REPLY_TO_MANY,
 						FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_GENERATE_CORRELATION_ID, FEATURE_GENERATE_REPLY_CHANNEL));
 		this.subscriptions = subscriptions;
 		this.published = published;
@@ -54,13 +66,26 @@ final class ByHandInstance extends AbstractMessagingInstance {
 	}
 
 	@Override
-	protected boolean doConnect(long timeoutMillis) {
+	protected boolean doConnect(long timeoutMillis) throws IOException {
+		if (!up) {
+			throw new IOException("down");
+		}
+		connects++;
+		onBroker.clear();
 		return false;
 	}
 
 	@Override
 	protected void doDisconnect() {
 		// nothing to disconnect
+	}
+
+	/** The largest message of the protocol, {@code 0} for no limit. */
+	volatile long maxSize;
+
+	@Override
+	protected long maxMessageSize() {
+		return maxSize;
 	}
 
 	@Override
@@ -70,11 +95,21 @@ final class ByHandInstance extends AbstractMessagingInstance {
 
 	@Override
 	protected boolean isLinkUp() {
-		return true;
+		return up;
+	}
+
+	/** Loses the connection; the instance reconnects once {@link #up} is set again. */
+	void lose() {
+		up = false;
+		connectionLost(new IOException("lost"));
 	}
 
 	@Override
 	protected Promise<Void> doPublish(SimpleMessageContext context, ByteBuffer payload) {
+		Runnable hook = onPublish;
+		if (hook != null) {
+			hook.run();
+		}
 		if (window == Integer.MAX_VALUE) {
 			published.add(context);
 			return promises.resolved(null);
@@ -92,11 +127,14 @@ final class ByHandInstance extends AbstractMessagingInstance {
 	@Override
 	protected void doSubscribe(SubscriptionHandle handle) {
 		subscriptions.add(handle);
+		made.merge(System.identityHashCode(handle) + "@" + connects, 1, Integer::sum);
+		onBroker.add(handle);
 	}
 
 	@Override
 	protected void doUnsubscribe(SubscriptionHandle handle) {
 		// the handle drops what still arrives
+		onBroker.remove(handle);
 	}
 
 }

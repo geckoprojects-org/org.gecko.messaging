@@ -232,6 +232,8 @@ class InMemoryInstanceTest {
 		i.broker().setAvailable(false);
 		await(() -> i.getConnectionState() == ConnectionState.CLOSED);
 		assertThat(ended.await(5, TimeUnit.SECONDS)).as("the subscription ended").isTrue();
+		// a stream runs its close callback before its error callback
+		await(() -> failures.get() == 1);
 		assertThat(failures).hasValue(1);
 		assertThat(i.getRuntimeDTO().subscriptions).isEmpty();
 		i.broker().setAvailable(true);
@@ -1098,6 +1100,43 @@ class InMemoryInstanceTest {
 		Thread.sleep(50);
 		i.stop();
 		assertThat(p.getFailure()).isInstanceOf(MessagingException.class);
+	}
+
+	/** Every broker name left a thread for ever, and with it the class loader of a stopped bundle. */
+	@Test
+	void aBrokerNobodyUsesKeepsNoThread() throws Exception {
+		String name = "idle-" + UUID.randomUUID();
+		InMemoryInstance i = start(Map.of("uri", "memory://" + name));
+		List<String> got = new CopyOnWriteArrayList<>();
+		i.subscribe("c").forEach(m -> got.add("m"));
+		i.publish(i.newBuilder().channel("c").buildMessage(), null).getValue();
+		await(() -> got.size() == 1);
+		assertThat(brokerThreads(name)).as("while in use").isEqualTo(1);
+
+		i.stop();
+
+		await(() -> brokerThreads(name) == 0);
+	}
+
+	/** An Error of one listener (a class not found) silenced every listener of the instance for good. */
+	@Test
+	void anErrorOfAListenerDoesNotSilenceTheOthers() throws Exception {
+		InMemoryInstance i = start(Map.of("uri", "memory://errors-" + UUID.randomUUID()));
+		List<ConnectionState> heard = new CopyOnWriteArrayList<>();
+		i.addConnectionListener(e -> {
+			throw new NoClassDefFoundError("a class of the listener");
+		});
+		i.addConnectionListener(e -> heard.add(e.state()));
+
+		i.broker().setAvailable(false);
+		await(() -> heard.contains(ConnectionState.DISCONNECTED));
+		i.broker().setAvailable(true);
+
+		await(() -> heard.contains(ConnectionState.CONNECTED));
+	}
+
+	private static long brokerThreads(String name) {
+		return Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().equals("memory-broker-" + name)).count();
 	}
 
 }

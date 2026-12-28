@@ -1,0 +1,14 @@
+date: 2026-12-27T22:35:20+01:00
+commit: 04435a4
+machine: 16 cores, Intel(R) Core(TM) Ultra 9 285H
+java: openjdk version "21.0.13.1" 2026-11-17
+test cores: 4-7, broker cores: 8-11
+scale: 1, payload: 1024
+load average at start: 7.59 7.46 10.88
+load average at end: 20.11 14.05 11.75
+notes: comparison round at the end of review wave 1, against 2026-12-27-1857. The machine was not
+  quiet (other builds and tests, load 7 to 20; the brokers could not be bound to their cores).
+  One run failed: mqtt tck-load-edge, round 2, aStreamPublishedAtFullSpeedStaysWithinTheWindow
+  received 2870 of 3000. Mosquitto logged "Outgoing messages are being dropped for client
+  tck-load-edge" at 22:49:58: its queue for a subscriber (max_queued_messages, 1000) overflowed
+  while the subscriber, with the small window of the edge setup, was slow under the load.

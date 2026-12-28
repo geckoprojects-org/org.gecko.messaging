@@ -35,6 +35,7 @@ import org.gecko.messaging.api.replyto.ReplyToSingleSubscriptionHandler;
 import org.gecko.messaging.api.runtime.MessageServiceRuntime;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.osgi.framework.ServiceRegistration;
 import org.osgi.util.promise.Promise;
 import org.osgi.util.pushstream.PushStreamProvider;
 import org.osgi.util.pushstream.SimplePushEventSource;
@@ -159,6 +160,40 @@ public class ReplyToWhiteboardTest extends AbstractMessagingTest {
 		registration.unregister();
 		tck.await("handler unbound", () -> Arrays.stream(runtime.getRuntimeDTO().replyToSubscriptions)
 				.noneMatch(d -> channel.equals(d.requestChannel.name)));
+	}
+
+	/** Changed properties bound the handler once more each time, and unregistering left the last binding. */
+	@Test
+	void aHandlerWhosePropertiesChangeStaysBoundOnceAndIsUnboundWhenItGoes() throws Exception {
+		String channel = tck.channel("rpc", "modified");
+		List<String> handled = Collections.synchronizedList(new ArrayList<>());
+		Hashtable<String, Object> props = handlerProperties(channel);
+		ServiceRegistration<ReplyToSingleSubscriptionHandler> registration = bundleContext.registerService(
+				ReplyToSingleSubscriptionHandler.class, (request, response) -> {
+					handled.add(Tck.text(request));
+					return response.content(Tck.bytes("r")).buildMessage();
+				}, props);
+		try {
+			awaitBound(channel);
+			for (int change = 1; change <= 2; change++) {
+				props.put("changed", change);
+				registration.setProperties(props);
+				tck.settle();
+				awaitBound(channel);
+			}
+			assertThat(Arrays.stream(runtime.getRuntimeDTO().replyToSubscriptions).filter(d -> channel.equals(d.requestChannel.name)))
+					.as("bindings of the handler").hasSize(1);
+			replyTo.publishWithReply(builder().content(Tck.bytes("once")).buildMessage(), request(channel, "mod-1")).getValue();
+			tck.settle();
+			assertThat(handled).as("one subscription of the request channel").containsExactly("once");
+		} finally {
+			registration.unregister();
+		}
+		tck.await("handler unbound", () -> Arrays.stream(runtime.getRuntimeDTO().replyToSubscriptions)
+				.noneMatch(d -> channel.equals(d.requestChannel.name)));
+		publisher.publish(builder().content(Tck.bytes("gone")).buildMessage(), request(channel, "mod-2")).getValue();
+		tck.settle();
+		assertThat(handled).as("no request reaches the unregistered handler").containsExactly("once");
 	}
 
 	@Test
