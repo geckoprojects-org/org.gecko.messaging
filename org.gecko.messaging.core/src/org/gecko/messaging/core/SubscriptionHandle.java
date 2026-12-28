@@ -179,7 +179,11 @@ public final class SubscriptionHandle {
 		if (closed) {
 			if (acknowledger != null) {
 				// a queue message goes to another receiver; a topic message every receiver has anyway
-				acknowledger.reject(isQueue());
+				if (isQueue()) {
+					acknowledger.handBack();
+				} else {
+					acknowledger.reject(false);
+				}
 			}
 			return;
 		}

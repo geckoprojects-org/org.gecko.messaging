@@ -499,6 +499,12 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 					// the broker flags a message it delivers again: re-queued once, it is dropped
 					nack(tag, requeue && !envelope.isRedeliver());
 				}
+
+				@Override
+				public void handBack() {
+					// never seen by the application: back to the queue, delivered before or not
+					nack(tag, true);
+				}
 			});
 		}
 

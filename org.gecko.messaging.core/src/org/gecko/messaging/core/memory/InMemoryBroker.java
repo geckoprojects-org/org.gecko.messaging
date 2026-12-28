@@ -261,6 +261,11 @@ public final class InMemoryBroker {
 					delivery.execute(() -> route(e, redelivery + 1));
 				}
 			}
+
+			@Override
+			public void handBack() {
+				delivery.execute(() -> route(e, redelivery));
+			}
 		};
 		h.deliver(ctx, e.payload().clone(), ack);
 	}

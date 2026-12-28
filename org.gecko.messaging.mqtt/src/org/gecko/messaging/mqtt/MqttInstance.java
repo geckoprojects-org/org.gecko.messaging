@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -38,6 +39,7 @@ import org.eclipse.paho.mqttv5.common.MqttMessage;
 import org.eclipse.paho.mqttv5.common.MqttSubscription;
 import org.eclipse.paho.mqttv5.common.packet.MqttProperties;
 import org.eclipse.paho.mqttv5.common.packet.UserProperty;
+import org.eclipse.paho.mqttv5.common.util.MqttTopicValidator;
 import org.gecko.messaging.api.FeatureNotSupportedException;
 import org.gecko.messaging.api.MessageContext;
 import org.gecko.messaging.api.MessagingException;
@@ -114,6 +116,14 @@ public final class MqttInstance extends AbstractMessagingInstance {
 	private volatile MqttAsyncClient client;
 	/** Broker subscriptions by topic filter, with the local subscriptions they feed. */
 	private final Map<String, SubscriptionGroup> filters = new ConcurrentHashMap<>();
+	/**
+	 * Queues this instance has just left, by topic filter: the broker may have sent messages for
+	 * them before it learned of the UNSUBSCRIBE, and those go back to the queue. The value is the
+	 * {@link System#nanoTime()} until which the entry is kept, {@link Long#MAX_VALUE} until the
+	 * broker answered.
+	 */
+	private final Map<String, Long> leaving = new ConcurrentHashMap<>();
+	private static final long LEAVING_GRACE_NANOS = TimeUnit.SECONDS.toNanos(10);
 	/** The broker's receive maximum of the current connection, from its CONNACK. */
 	private volatile int serverReceiveMaximum = 65_535;
 
@@ -158,6 +168,7 @@ public final class MqttInstance extends AbstractMessagingInstance {
 		}
 		client = c;
 		filters.clear();
+		leaving.clear();
 		IMqttToken token = c.connect(options);
 		token.waitForCompletion(timeoutMillis);
 		if (!c.isConnected()) {
@@ -354,6 +365,11 @@ public final class MqttInstance extends AbstractMessagingInstance {
 					public void requeue() {
 						MqttInstance.this.requeue(c, topic, message);
 					}
+
+					@Override
+					public void handBack() {
+						MqttInstance.this.handBack(c, topic, message);
+					}
 				});
 		try {
 			MqttSubscription subscription = new MqttSubscription(filter, qos);
@@ -373,7 +389,7 @@ public final class MqttInstance extends AbstractMessagingInstance {
 		} catch (Exception e) {
 			if (group.remove(handle)) {
 				// the broker may have made the subscription all the same, or make it yet
-				unsubscribe(c, filter);
+				unsubscribe(c, filter, null);
 				filters.remove(filter, group);
 			}
 			throw e;
@@ -393,19 +409,61 @@ public final class MqttInstance extends AbstractMessagingInstance {
 			}
 			// the group leaves the map last: until then a new subscription of the filter finds it
 			// and waits here, so that its SUBSCRIBE follows this UNSUBSCRIBE
-			unsubscribe(client, filter);
+			unsubscribe(client, filter, filter.startsWith("$share/") ? handle.channel() : null);
 			filters.remove(filter, group);
 		}
 	}
 
-	private static void unsubscribe(MqttAsyncClient c, String filter) {
-		if (c != null && c.isConnected()) {
-			try {
-				c.unsubscribe(filter);
-			} catch (MqttException | RuntimeException e) {
-				LOG.log(Level.FINE, "MQTT unsubscribe of " + filter + " failed", e);
+	/**
+	 * @param queue the topic filter of a queue whose subscription ends, {@code null} for a topic
+	 */
+	private void unsubscribe(MqttAsyncClient c, String filter, String queue) {
+		if (c == null || !c.isConnected()) {
+			return;
+		}
+		if (queue != null) {
+			leaving.put(queue, Long.MAX_VALUE);
+		}
+		try {
+			c.unsubscribe(filter, null, new MqttActionListener() {
+				@Override
+				public void onSuccess(IMqttToken token) {
+					answered();
+				}
+
+				@Override
+				public void onFailure(IMqttToken token, Throwable failure) {
+					answered();
+				}
+
+				private void answered() {
+					if (queue != null) {
+						// what the broker sent before may still wait in the client
+						leaving.replace(queue, System.nanoTime() + LEAVING_GRACE_NANOS);
+					}
+				}
+			});
+		} catch (MqttException | RuntimeException e) {
+			LOG.log(Level.FINE, "MQTT unsubscribe of " + filter + " failed", e);
+			if (queue != null) {
+				leaving.remove(queue);
 			}
 		}
+	}
+
+	/** @return {@code true} if the topic belongs to a queue this instance has just left */
+	private boolean left(String topic) {
+		if (leaving.isEmpty()) {
+			return false;
+		}
+		long now = System.nanoTime();
+		leaving.values().removeIf(until -> until != Long.MAX_VALUE && until - now < 0);
+		for (String queue : leaving.keySet()) {
+			if (MqttTopicValidator.isMatched(queue, topic)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -428,6 +486,21 @@ public final class MqttInstance extends AbstractMessagingInstance {
 			c.publish(topic, new MqttMessage(message.getPayload(), message.getQos(), false, props));
 		} catch (MqttException | RuntimeException e) {
 			LOG.log(Level.WARNING, "MQTT re-queue of a rejected message on " + topic + " failed", e);
+		}
+	}
+
+	/**
+	 * Publishes a queue message no subscription of this instance saw again, as it came: with its
+	 * mark if it was re-queued before, and without a new one.
+	 */
+	private void handBack(MqttAsyncClient c, String topic, MqttMessage message) {
+		try {
+			MqttProperties props = message.getProperties();
+			// subscription identifiers belong to the received PUBLISH; a client must not send them
+			props.setSubscriptionIdentifiers(new ArrayList<>());
+			c.publish(topic, new MqttMessage(message.getPayload(), message.getQos(), false, props));
+		} catch (MqttException | RuntimeException e) {
+			LOG.log(Level.WARNING, "MQTT could not hand a message on " + topic + " back to its queue", e);
 		}
 	}
 
@@ -493,8 +566,11 @@ public final class MqttInstance extends AbstractMessagingInstance {
 
 		@Override
 		public void messageArrived(String topic, MqttMessage message) {
-			// only messages no subscription listener took, left over from an ended subscription;
-			// acknowledge and drop
+			// only messages no subscription listener took, left over from an ended subscription:
+			// those of a queue go back to it, the others every receiver has anyway
+			if (left(topic)) {
+				handBack(owner, topic, message);
+			}
 			complete(owner, message);
 		}
 

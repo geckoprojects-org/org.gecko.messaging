@@ -158,7 +158,7 @@ final class AcknowledgeSupport implements AcknowledgeHandler {
 		synchronized (this) {
 			seen = taken;
 		}
-		boolean decided = seen && !acceptWhenTaken ? reject() : reject(queue);
+		boolean decided = seen && !acceptWhenTaken ? reject() : queue ? handBack() : reject(false);
 		if (!decided) {
 			tellPendingAcceptance();
 		}
@@ -206,6 +206,20 @@ final class AcknowledgeSupport implements AcknowledgeHandler {
 		try {
 			if (acknowledger != null) {
 				acknowledger.reject(requeueIt);
+			}
+		} finally {
+			decided(postReject);
+		}
+		return true;
+	}
+
+	private boolean handBack() {
+		if (!state.compareAndSet(AcknowledgeType.RECEIVED, AcknowledgeType.REJECTED)) {
+			return false;
+		}
+		try {
+			if (acknowledger != null) {
+				acknowledger.handBack();
 			}
 		} finally {
 			decided(postReject);

@@ -17,14 +17,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 
 import org.gecko.messaging.api.FeatureNotSupportedException;
 import org.gecko.messaging.api.Message;
 import org.gecko.messaging.api.MessageContext;
 import org.gecko.messaging.api.MessageContextBuilder;
+import org.gecko.messaging.api.MessageSubscription;
 import org.junit.jupiter.api.Test;
+import org.osgi.util.promise.Promise;
 import org.osgi.util.pushstream.PushStream;
 
 /**
@@ -46,6 +52,45 @@ public class ChannelTypesTest extends AbstractMessagingTest {
 		tck.await("all queue messages", () -> a.size() + b.size() >= n);
 		tck.settle();
 		assertThat(a.size() + b.size()).as("each message exactly once").isEqualTo(n);
+	}
+
+	/**
+	 * A receiver that leaves a queue hands back what it was sent and did not process: also what
+	 * the broker sent before it learned of the end of the subscription (MSG120).
+	 */
+	@Test
+	void noQueueMessageIsLostWhenOneOfTwoReceiversLeaves() throws Exception {
+		assumeTrue(tck.has(FEATURE_POINT_TO_POINT));
+		try (Sibling leaver = new Sibling(tck, "leaver", Map.of())) {
+			leaver.awaitConnected();
+			MessageContext queue = builder().channel(tck.channel("leaving")).extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE)
+					.extensionEntry(EXTENSION_AUTO_CREATE, tck.has(FEATURE_AUTO_CREATE) ? Boolean.TRUE : null).buildContext();
+			Set<String> received = ConcurrentHashMap.newKeySet();
+			PushStream<Message> staying = track(subscription.subscribe(queue));
+			staying.forEach(m -> received.add(Tck.text(m)));
+			PushStream<Message> leaving = track(leaver.service(MessageSubscription.class).subscribe(queue));
+			leaving.forEach(m -> received.add(Tck.text(m)));
+			int n = 2000;
+			List<Promise<Void>> sent = new ArrayList<>();
+			for (int i = 0; i < n; i++) {
+				sent.add(publisher.publish(builder().content(Tck.bytes(Integer.toString(i))).buildMessage(), queue));
+				if (i == n / 4) {
+					leaving.close();
+				}
+				if (sent.size() == 50 || i == n - 1) {
+					// in bursts: single publishes are not held back by a send window
+					for (Promise<Void> p : sent) {
+						assertThat(p.getFailure()).isNull();
+					}
+					sent.clear();
+				}
+			}
+			try {
+				tck.await("all queue messages", () -> received.size() >= n);
+			} catch (AssertionError e) {
+				assertThat(received).as("the messages received by the two").hasSize(n);
+			}
+		}
 	}
 
 	@Test

@@ -36,4 +36,13 @@ public interface Acknowledger {
 	 */
 	void reject(boolean requeue);
 
+	/**
+	 * Hands a queue message back to the broker for another receiver: the subscription ended
+	 * before the application saw it. This is no re-queue of the application and does not count
+	 * against {@link #MAX_REQUEUES}; a message handed back is never dropped for it.
+	 */
+	default void handBack() {
+		reject(true);
+	}
+
 }
