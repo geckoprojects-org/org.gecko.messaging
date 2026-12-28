@@ -265,12 +265,34 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 	@Override
 	protected void doSubscribe(SubscriptionHandle handle) throws Exception {
 		String filter = topicFilter(handle);
-		SubscriptionGroup group = filters.computeIfAbsent(filter, f -> new SubscriptionGroup(f.startsWith("$share/")));
+		for (;;) {
+			SubscriptionGroup group = filters.computeIfAbsent(filter, f -> new SubscriptionGroup(f.startsWith("$share/")));
+			// one at a time per filter: the last subscription leaving takes the broker subscription
+			// with it, and one that joins meanwhile must not be left on a group that is gone
+			synchronized (group) {
+				if (filters.get(filter) == group) {
+					subscribe(handle, filter, group);
+					return;
+				}
+			}
+		}
+	}
+
+	/** Called with the monitor of the group, which is the one in {@link #filters}. */
+	private void subscribe(SubscriptionHandle handle, String filter, SubscriptionGroup group) throws Exception {
 		int qos = group.add(handle, qos(handle.context()));
 		if (qos < 0) {
 			return; // the broker subscription serves it
 		}
-		MqttAsyncClient c = client();
+		MqttAsyncClient c;
+		try {
+			c = client();
+		} catch (RuntimeException e) {
+			if (group.remove(handle)) {
+				filters.remove(filter, group);
+			}
+			throw e;
+		}
 		// subscribed again for a higher QoS, the broker sends retained messages again: MQTT 3.1.1
 		// has no retain handling, so existing receivers may get a retained message twice then
 		IMqttMessageListener listener = (topic, message) -> group.dispatch(context(topic, message), message.getPayload(),
@@ -295,6 +317,8 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 			group.subscribed(granted != null && granted.length > 0 ? granted[0] : qos);
 		} catch (Exception e) {
 			if (group.remove(handle)) {
+				// the broker may have made the subscription all the same, or make it yet
+				unsubscribe(c, filter);
 				filters.remove(filter, group);
 			}
 			throw e;
@@ -305,11 +329,21 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 	protected void doUnsubscribe(SubscriptionHandle handle) {
 		String filter = topicFilter(handle);
 		SubscriptionGroup group = filters.get(filter);
-		if (group == null || !group.remove(handle)) {
+		if (group == null) {
 			return;
 		}
-		filters.remove(filter, group);
-		MqttAsyncClient c = client;
+		synchronized (group) {
+			if (filters.get(filter) != group || !group.remove(handle)) {
+				return;
+			}
+			// the group leaves the map last: until then a new subscription of the filter finds it
+			// and waits here, so that its SUBSCRIBE follows this UNSUBSCRIBE
+			unsubscribe(client, filter);
+			filters.remove(filter, group);
+		}
+	}
+
+	private static void unsubscribe(MqttAsyncClient c, String filter) {
 		if (c != null && c.isConnected()) {
 			try {
 				c.unsubscribe(filter);

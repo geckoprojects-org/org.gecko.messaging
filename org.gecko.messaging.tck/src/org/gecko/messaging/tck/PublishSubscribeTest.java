@@ -19,6 +19,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.gecko.messaging.api.Message;
 import org.gecko.messaging.api.MessageContext;
@@ -141,6 +146,49 @@ public class PublishSubscribeTest extends AbstractMessagingTest {
 		publisher.publish(text(channel, "2")).getValue();
 		tck.settle();
 		assertThat(received).hasSize(1);
+	}
+
+	/**
+	 * A binding may serve the subscriptions of a channel with one subscription at the broker. The
+	 * one that is made while the last other one closes must not lose it.
+	 */
+	@Test
+	void aSubscriptionMadeWhileAnotherOfTheChannelClosesReceives() throws Exception {
+		String channel = tck.channel("handover");
+		ExecutorService closer = Executors.newSingleThreadExecutor();
+		try {
+			PushStream<Message> current = track(subscription.subscribe(channel));
+			current.forEach(m -> {
+			});
+			for (int round = 0; round < 300; round++) {
+				PushStream<Message> old = current;
+				CyclicBarrier together = new CyclicBarrier(2);
+				Future<?> closed = closer.submit(() -> {
+					together.await(10, TimeUnit.SECONDS);
+					old.close();
+					return null;
+				});
+				together.await(10, TimeUnit.SECONDS);
+				current = subscription.subscribe(channel);
+				List<Message> received = collect(current);
+				closed.get(30, TimeUnit.SECONDS);
+				String text = Integer.toString(round);
+				publisher.publish(text(channel, text)).getValue();
+				long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+				while (received.stream().noneMatch(m -> text.equals(Tck.text(m)))) {
+					if (System.nanoTime() > deadline) {
+						// tells a subscription that is gone from a single message lost
+						publisher.publish(text(channel, "probe")).getValue();
+						tck.settle();
+						assertThat(received).extracting(Tck::text)
+								.as("round %d: the subscription made while the other closed receives", round).contains(text);
+					}
+					Thread.sleep(2);
+				}
+			}
+		} finally {
+			closer.shutdownNow();
+		}
 	}
 
 	@Test
