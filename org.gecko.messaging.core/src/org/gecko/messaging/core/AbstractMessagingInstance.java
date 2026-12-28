@@ -777,6 +777,22 @@ public abstract class AbstractMessagingInstance {
 		}
 	}
 
+	/**
+	 * The subscriptions of the instance that are not closed, made on the broker or not yet. For a
+	 * protocol whose broker sends before the subscriptions of a resumed session are restored.
+	 *
+	 * @return a snapshot
+	 */
+	protected final List<SubscriptionHandle> openSubscriptions() {
+		List<SubscriptionHandle> open = new ArrayList<>();
+		for (SubscriptionHandle h : subscriptions) {
+			if (!h.isClosed()) {
+				open.add(h);
+			}
+		}
+		return open;
+	}
+
 	private void safeDisconnect() {
 		try {
 			doDisconnect();

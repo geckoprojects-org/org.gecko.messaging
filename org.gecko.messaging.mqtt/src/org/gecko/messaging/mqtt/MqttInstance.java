@@ -378,23 +378,31 @@ public final class MqttInstance extends AbstractMessagingInstance {
 			}
 			throw e;
 		}
-		IMqttMessageListener listener = (topic, message) -> group.dispatch(context(topic, message), message.getPayload(),
-				new SubscriptionGroup.Broker() {
-					@Override
-					public void complete() {
-						MqttInstance.this.complete(c, message);
-					}
+		String plain = handle.channel();
+		IMqttMessageListener listener = (topic, message) -> {
+			if (!topic.equals(plain) && !MqttTopicValidator.isMatched(plain, topic)) {
+				// the client picks the listener by subscription identifier, and a message kept in a
+				// resumed session carries that of the connection before, which now is another filter's
+				unclaimed(c, topic, message);
+				return;
+			}
+			group.dispatch(context(topic, message), message.getPayload(), new SubscriptionGroup.Broker() {
+				@Override
+				public void complete() {
+					MqttInstance.this.complete(c, message);
+				}
 
-					@Override
-					public void requeue() {
-						MqttInstance.this.requeue(c, topic, message);
-					}
+				@Override
+				public void requeue() {
+					MqttInstance.this.requeue(c, topic, message);
+				}
 
-					@Override
-					public void handBack() {
-						MqttInstance.this.handBack(c, topic, message);
-					}
-				});
+				@Override
+				public void handBack() {
+					MqttInstance.this.handBack(c, topic, message);
+				}
+			});
+		};
 		try {
 			MqttSubscription subscription = new MqttSubscription(filter, qos);
 			if (group.isSubscribed()) {
@@ -473,6 +481,62 @@ public final class MqttInstance extends AbstractMessagingInstance {
 				leaving.remove(queue);
 			}
 		}
+	}
+
+	/** A message no listener of a subscription took. */
+	private void unclaimed(MqttAsyncClient c, String topic, MqttMessage message) {
+		if (left(topic)) {
+			handBack(c, topic, message);
+		} else if (resumed(c, topic, message)) {
+			return;
+		}
+		complete(c, message);
+	}
+
+	/**
+	 * A message no listener took, for a subscription of this instance: the broker resumed the
+	 * session and sends what it kept before the subscriptions are restored, which is when their
+	 * listeners are set.
+	 *
+	 * @return {@code false} if the instance has no subscription for the topic
+	 */
+	private boolean resumed(MqttAsyncClient c, String topic, MqttMessage message) {
+		SubscriptionGroup topics = null;
+		SubscriptionGroup queue = null;
+		for (SubscriptionHandle h : openSubscriptions()) {
+			if (!MqttTopicValidator.isMatched(h.channel(), topic)) {
+				continue;
+			}
+			if (topicFilter(h).startsWith("$share/")) {
+				queue = queue == null ? new SubscriptionGroup(true) : queue;
+				queue.add(h, 0);
+			} else {
+				topics = topics == null ? new SubscriptionGroup(false) : topics;
+				topics.add(h, 0);
+			}
+		}
+		// which of its subscriptions the broker sent it for is not known: the topic comes first
+		SubscriptionGroup group = topics != null ? topics : queue;
+		if (group == null) {
+			return false;
+		}
+		group.dispatch(context(topic, message), message.getPayload(), new SubscriptionGroup.Broker() {
+			@Override
+			public void complete() {
+				MqttInstance.this.complete(c, message);
+			}
+
+			@Override
+			public void requeue() {
+				MqttInstance.this.requeue(c, topic, message);
+			}
+
+			@Override
+			public void handBack() {
+				MqttInstance.this.handBack(c, topic, message);
+			}
+		});
+		return true;
 	}
 
 	/** @return {@code true} if the topic belongs to a queue this instance has just left */
@@ -592,10 +656,7 @@ public final class MqttInstance extends AbstractMessagingInstance {
 		public void messageArrived(String topic, MqttMessage message) {
 			// only messages no subscription listener took, left over from an ended subscription:
 			// those of a queue go back to it, the others every receiver has anyway
-			if (left(topic)) {
-				handBack(owner, topic, message);
-			}
-			complete(owner, message);
+			unclaimed(owner, topic, message);
 		}
 
 		@Override

@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.DEFAULT_REPLY_CHANNEL_PREFIX;
 import static org.gecko.messaging.api.MessagingConstants.FEATURE_REPLY_TO;
 import static org.gecko.messaging.api.MessagingConstants.FEATURE_REPLY_TO_SUBSCRIPTION;
+import static org.gecko.messaging.api.MessagingConstants.MESSAGING_NAME_PROPERTY;
 import static org.gecko.messaging.api.MessagingConstants.MESSAGING_TARGET_PROPERTY;
 import static org.gecko.messaging.api.replyto.ReplyToSubscriptionConstants.REPLY_TO_SUBSCRIPTION_CHANNEL_PROPERTY;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -24,9 +25,14 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import java.util.Arrays;
 import java.util.Hashtable;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.gecko.messaging.api.Message;
+import org.gecko.messaging.api.MessageSubscription;
 import org.gecko.messaging.api.replyto.ReplyToPublisher;
 import org.gecko.messaging.api.replyto.ReplyToSingleSubscriptionHandler;
 import org.gecko.messaging.api.runtime.ConnectionEvent;
@@ -140,6 +146,51 @@ public class ReconnectTest extends AbstractMessagingTest {
 							.buildContext())
 					.getValue();
 			assertThat(Tck.text(response)).isEqualTo("re:ping");
+		}
+	}
+
+	/**
+	 * An instance that resumes its session gets what the broker kept for it while it was away.
+	 * The broker sends that right after the connect, before the instance has restored anything.
+	 */
+	@Test
+	void whatTheBrokerKeptForAnAbsentSubscriberArrivesWhenItResumes() throws Exception {
+		// the keys of every binding that can keep a session; the others ignore them
+		Map<String, Object> keeps = Map.of("clientId", "tck-session-" + UUID.randomUUID().toString().substring(0, 8), "cleanStart",
+				false, "sessionExpiryInterval", 300L, "cleanSession", false, "reconnectDelay", 3000L, "reconnectMaxDelay", 3000L);
+		try (Sibling absent = new Sibling(tck, "session", keeps)) {
+			absent.awaitConnected();
+			List<ConnectionEvent> events = new CopyOnWriteArrayList<>();
+			Hashtable<String, Object> props = new Hashtable<>();
+			props.put(MESSAGING_TARGET_PROPERTY, "(" + MESSAGING_NAME_PROPERTY + "=" + absent.name() + ")");
+			register(ConnectionListener.class, events::add, props);
+			MessageSubscription subscriber = absent.service(MessageSubscription.class);
+			Set<String> received = ConcurrentHashMap.newKeySet();
+			int topics = 5;
+			int each = 40;
+			for (int t = 0; t < topics; t++) {
+				String channel = tck.channel("resume", "t" + t);
+				track(subscriber.subscribe(channel)).forEach(m -> received.add(channel + " " + Tck.text(m)));
+			}
+			MessageServiceRuntime runtime = tck.service(MessageServiceRuntime.class);
+			long reconnects = runtime.getRuntimeDTO().reconnects;
+			control.dropConnections();
+			tck.await("the publisher is back", () -> runtime.getRuntimeDTO().reconnects > reconnects
+					&& runtime.getConnectionState() == ConnectionState.CONNECTED);
+			for (int i = 0; i < each; i++) {
+				for (int t = 0; t < topics; t++) {
+					publisher.publish(text(tck.channel("resume", "t" + t), Integer.toString(i))).getValue();
+				}
+			}
+			assumeTrue(events.stream().noneMatch(ConnectionEvent::reconnect), "the subscriber was back before all was published");
+			tck.await("the subscriber is back", () -> events.stream().anyMatch(ConnectionEvent::reconnect));
+			assumeTrue(events.stream().filter(ConnectionEvent::reconnect).findFirst().orElseThrow().sessionPresent(),
+					"the binding or the broker kept no session");
+			try {
+				tck.await("all kept messages", () -> received.size() >= topics * each);
+			} catch (AssertionError e) {
+				assertThat(received).as("the messages kept for the subscriber").hasSize(topics * each);
+			}
 		}
 	}
 

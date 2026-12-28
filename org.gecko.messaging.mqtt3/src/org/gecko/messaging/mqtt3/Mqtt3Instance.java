@@ -399,6 +399,52 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 		}
 	}
 
+	/**
+	 * A message no listener took, for a subscription of this instance: the broker resumed the
+	 * session and sends what it kept before the subscriptions are restored, which is when their
+	 * listeners are set.
+	 *
+	 * @return {@code false} if the instance has no subscription for the topic
+	 */
+	private boolean resumed(MqttAsyncClient c, String topic, MqttMessage message) {
+		SubscriptionGroup topics = null;
+		SubscriptionGroup queue = null;
+		for (SubscriptionHandle h : openSubscriptions()) {
+			if (!MqttTopic.isMatched(h.channel(), topic)) {
+				continue;
+			}
+			if (topicFilter(h).startsWith("$share/")) {
+				queue = queue == null ? new SubscriptionGroup(true) : queue;
+				queue.add(h, 0);
+			} else {
+				topics = topics == null ? new SubscriptionGroup(false) : topics;
+				topics.add(h, 0);
+			}
+		}
+		// which of its subscriptions the broker sent it for is not known: the topic comes first
+		SubscriptionGroup group = topics != null ? topics : queue;
+		if (group == null) {
+			return false;
+		}
+		group.dispatch(context(topic, message), message.getPayload(), new SubscriptionGroup.Broker() {
+			@Override
+			public void complete() {
+				Mqtt3Instance.this.complete(c, message);
+			}
+
+			@Override
+			public void requeue() {
+				Mqtt3Instance.this.requeue(c, topic, message);
+			}
+
+			@Override
+			public void handBack() {
+				Mqtt3Instance.this.handBack(c, topic, message);
+			}
+		});
+		return true;
+	}
+
 	/** @return {@code true} if the topic belongs to a queue this instance has just left */
 	private boolean left(String topic) {
 		if (leaving.isEmpty()) {
@@ -485,6 +531,8 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 			// those of a queue go back to it, the others every receiver has anyway
 			if (left(topic)) {
 				handBack(owner, topic, message);
+			} else if (resumed(owner, topic, message)) {
+				return;
 			}
 			complete(owner, message);
 		}
