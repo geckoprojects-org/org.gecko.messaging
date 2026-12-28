@@ -164,7 +164,7 @@ public abstract class AbstractMessagingInstance {
 	 * The state before {@code CONNECTED} while the subscriptions are restored and nobody was told
 	 * about the connection yet, else {@code null}; under stateLock.
 	 */
-	private ConnectionState unannounced;
+	private volatile ConnectionState unannounced;
 	private boolean everConnected;
 	private boolean stopped;
 	private int attempt;
@@ -605,7 +605,9 @@ public abstract class AbstractMessagingInstance {
 		synchronized (stateLock) {
 			// with the state: the listener hears every change after the state it is told here
 			listeners.add(listener);
-			ConnectionEvent current = new ConnectionEvent(config.name(), null, state, false, false, System.currentTimeMillis(), null);
+			// while the subscriptions are restored the connection is not announced yet, and may never be
+			ConnectionEvent current = new ConnectionEvent(config.name(), null, getConnectionState(), false, false,
+					System.currentTimeMillis(), null);
 			events.execute(() -> notifyListener(listener, current));
 		}
 	}
@@ -1021,12 +1023,15 @@ public abstract class AbstractMessagingInstance {
 	private void setState(ConnectionState newState, boolean reconnect, boolean sessionPresent, Throwable cause) {
 		ConnectionState old;
 		synchronized (stateLock) {
-			old = state;
-			if (old == newState) {
-				return;
-			}
+			// what the listeners were told last
+			old = unannounced != null ? unannounced : state;
+			unannounced = null;
+			boolean same = old == newState;
 			state = newState;
 			ready = false;
+			if (same) {
+				return;
+			}
 			fire(old, newState, reconnect, sessionPresent, cause);
 		}
 	}
@@ -1055,7 +1060,10 @@ public abstract class AbstractMessagingInstance {
 
 	/** @return the current connection state */
 	public ConnectionState getConnectionState() {
-		return state;
+		// connected, but the subscriptions are not restored and nobody was told yet: if the
+		// connection is lost meanwhile the state goes back without an event
+		ConnectionState before = unannounced;
+		return before != null ? before : state;
 	}
 
 	/** @return the instance name */
@@ -1789,7 +1797,7 @@ public abstract class AbstractMessagingInstance {
 		dto.protocols = new String[] { protocol };
 		dto.features = features.asSet().toArray(new String[0]);
 		dto.connectionURI = config.displayUri();
-		dto.connectionState = state.name();
+		dto.connectionState = getConnectionState().name();
 		synchronized (stateLock) {
 			dto.reconnects = reconnects;
 		}
