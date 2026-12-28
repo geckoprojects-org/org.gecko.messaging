@@ -17,6 +17,7 @@ Bundle-Description: Messaging over MQTT 5 with Eclipse Paho (the build of geckop
 	org.osgi.util.pushstream;version=latest
 
 -testpath: \
+	assertj-core;version=latest,\
 	org.osgi.util.function;version=latest,\
 	org.osgi.util.tracker;version=latest,\
 	org.osgi.dto;version=latest

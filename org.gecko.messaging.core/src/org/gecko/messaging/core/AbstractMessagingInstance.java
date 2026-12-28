@@ -770,6 +770,11 @@ public abstract class AbstractMessagingInstance {
 		signalConnected();
 		// what waited for the connection goes out before anything published later
 		publishWait.send();
+		// a protocol reports a loss once, and one reported before the state was CONNECTED was
+		// ignored: without this look nothing would ever notice it
+		if (!linkUp()) {
+			connectionLost(new MessagingException("The connection of " + config.name() + " was lost right after it was made"));
+		}
 	}
 
 	private void safeDisconnect() {

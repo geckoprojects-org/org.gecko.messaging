@@ -43,7 +43,9 @@ final class ByHandInstance extends AbstractMessagingInstance {
 	final Map<String, Integer> made = new ConcurrentHashMap<>();
 	/** The subscriptions the broker has on the current connection. */
 	final Set<SubscriptionHandle> onBroker = ConcurrentHashMap.newKeySet();
-	private volatile int connects;
+	/** Run at the end of each connect that succeeds. */
+	volatile Runnable onConnect;
+	volatile int connects;
 	private final List<SubscriptionHandle> subscriptions;
 	private final List<SimpleMessageContext> published;
 	private final List<Deferred<Void>> unconfirmed;
@@ -72,6 +74,10 @@ final class ByHandInstance extends AbstractMessagingInstance {
 		}
 		connects++;
 		onBroker.clear();
+		Runnable hook = onConnect;
+		if (hook != null) {
+			hook.run();
+		}
 		return false;
 	}
 

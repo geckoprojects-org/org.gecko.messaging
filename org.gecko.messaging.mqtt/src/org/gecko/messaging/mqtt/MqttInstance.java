@@ -189,9 +189,9 @@ public final class MqttInstance extends AbstractMessagingInstance {
 			return;
 		}
 		try {
-			if (c.isConnected()) {
-				c.disconnectForcibly(0, 1000, true);
-			}
+			// also while it connects: the client refuses to close then, and left alone it would
+			// keep its socket and threads and could still complete the connect
+			c.disconnectForcibly(0, 1000, c.isConnected());
 		} catch (MqttException | RuntimeException e) {
 			LOG.log(Level.FINE, "MQTT disconnect failed", e);
 		}

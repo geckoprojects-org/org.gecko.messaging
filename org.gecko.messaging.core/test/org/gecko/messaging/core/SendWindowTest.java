@@ -248,6 +248,31 @@ class SendWindowTest {
 	}
 
 	/**
+	 * A protocol reports a loss once. One reported between the handshake and the state CONNECTED
+	 * was ignored: an instance without subscriptions stayed CONNECTED on a dead link for good.
+	 */
+	@Test
+	void aConnectionLostRightAfterTheHandshakeIsMadeAgain() throws Exception {
+		ByHandInstance byHand = start(Map.of("reconnectStableAfter", 0L), Integer.MAX_VALUE);
+		byHand.lose();
+		await(() -> byHand.getConnectionState() != ConnectionState.CONNECTED);
+		AtomicBoolean lost = new AtomicBoolean();
+		byHand.onConnect = () -> {
+			if (lost.compareAndSet(false, true)) {
+				byHand.lose();
+			}
+		};
+
+		byHand.up = true;
+		await(lost::get);
+		await(() -> byHand.getConnectionState() != ConnectionState.CONNECTED);
+		byHand.up = true;
+
+		await(() -> byHand.connects >= 3);
+		await(() -> byHand.getConnectionState() == ConnectionState.CONNECTED);
+	}
+
+	/**
 	 * The limit of the protocol was checked on the payload, before the structured envelope was
 	 * built around it: the promise resolved for a message the receiver dropped as too large.
 	 */
