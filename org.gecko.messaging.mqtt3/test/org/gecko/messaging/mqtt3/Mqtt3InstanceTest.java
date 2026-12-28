@@ -21,6 +21,7 @@ import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -84,6 +85,20 @@ class Mqtt3InstanceTest {
 
 	private static long clientThreads() {
 		return Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().startsWith("MQTT ")).count();
+	}
+
+	/** What the client would refuse on every connect or publish is refused when the instance is made. */
+	@Test
+	void optionsTheClientWouldRefuseAreRefusedAtActivation() {
+		String[][] bad = { { "uri", "mqtt://localhost:1" }, { "uri", "tls://localhost:1" }, { "qos", "3" }, { "qos", "-1" },
+				{ "keepAliveInterval", "soon" }, { "keepAliveInterval", "70000" }, { "sharedGroup", "a/b" },
+				{ "sharedGroup", "all#" }, { "maxInflight", "0" } };
+		for (String[] option : bad) {
+			Map<String, Object> props = new HashMap<>(Map.of(MESSAGING_NAME_PROPERTY, "m3", "uri", "tcp://localhost:1"));
+			props.put(option[0], option[1]);
+			assertThatThrownBy(() -> new Mqtt3Instance(new MessagingConfiguration(props))).as("%s=%s", option[0], option[1])
+					.isInstanceOf(MessagingException.class).hasMessageContaining(option[0]);
+		}
 	}
 
 }

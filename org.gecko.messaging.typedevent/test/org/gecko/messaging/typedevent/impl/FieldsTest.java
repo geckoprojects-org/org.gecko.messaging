@@ -26,7 +26,8 @@ import org.junit.jupiter.api.Test;
 class FieldsTest {
 
 	private static Fields fields(String allowed, String required, String types) {
-		Map<String, Object> props = new HashMap<>(Map.of(TOPIC, "a/b", CHANNEL, "c", CLOUDEVENT_TYPE, "t", FIELDS, allowed));
+		Map<String, Object> props = new HashMap<>(Map.of(TOPIC, "a/b", CHANNEL, "c", CLOUDEVENT_TYPE, "t", MESSAGING_TARGET, "(osgi.messaging.name=main)", FIELDS,
+				allowed));
 		if (required != null) {
 			props.put(FIELDS_REQUIRED, required);
 		}
@@ -81,7 +82,8 @@ class FieldsTest {
 
 	@Test
 	void routeSettingsAreChecked() {
-		Map<String, Object> ok = Map.of(TOPIC, "org/example/apps/installation", CHANNEL, "events/apps", CLOUDEVENT_TYPE, "t", FIELDS,
+		Map<String, Object> ok = Map.of(TOPIC, "org/example/apps/installation", CHANNEL, "events/apps", CLOUDEVENT_TYPE, "t",
+				MESSAGING_TARGET, "(osgi.messaging.name=main)", FIELDS,
 				new String[] { "a", "b" });
 		RouteSettings s = new RouteSettings(ok);
 		assertThat(s.maxSize).isEqualTo(DEFAULT_MAX_SIZE);
@@ -118,7 +120,8 @@ class FieldsTest {
 		for (String reserved : List.of(IMPORTED_ID_FIELD, RELAYED_FIELD)) {
 			assertThatThrownBy(() -> fields("a, " + reserved, null, null)).hasMessageContaining(reserved);
 			Map<String, Object> props = new HashMap<>(
-					Map.of(TOPIC, "a/b", CHANNEL, "c", CLOUDEVENT_TYPE, "t", FIELDS, "a", CLOUDEVENT_ATTRIBUTES, "id->" + reserved));
+					Map.of(TOPIC, "a/b", CHANNEL, "c", CLOUDEVENT_TYPE, "t", MESSAGING_TARGET, "(osgi.messaging.name=main)", FIELDS, "a",
+							CLOUDEVENT_ATTRIBUTES, "id->" + reserved));
 			assertThatThrownBy(() -> new RouteSettings(props)).hasMessageContaining(reserved);
 		}
 	}

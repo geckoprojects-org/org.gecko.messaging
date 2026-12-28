@@ -694,7 +694,13 @@ subscription ends is rejected, with re-queue on a queue, also when the consumer 
 while a delivery waits for room in a full `BLOCK` buffer (that delivery returns); one a
 `DISCARD_OLDEST` buffer discards is counted as dropped and rejected without re-queue. Without broker flow control (QoS 0, AMQP
 auto-ack, WebSocket) the queue policy applies; WebSocket reads further frames only while fewer
-than `bufferSize` messages are in flight, so that TCP throttles the hub. MQTT flow control is per
+than `bufferSize` messages are in flight. That holds the messages back at the hub, it does not
+slow the sender: the bundled hub queues a bounded number of frames for a session
+(`maxOutgoingFrames`) and closes one that falls further behind. The instance then opens the
+session of that channel anew, logs a warning and counts it; the messages of that channel sent
+meanwhile are lost, the other channels of the instance and the connection are not touched. A
+publisher receives its own messages back and is closed in the same way if it does not read them:
+the publish then fails. MQTT flow control is per
 connection: a slow subscription holds back the QoS ≥ 1 messages of every subscription of its
 instance, so slow consumers belong in an instance of their own.
 
@@ -1262,10 +1268,11 @@ is publish-only and always structured (§13.9).
 | URI schemes | `tcp://`, `ssl://`, `ws://`, `wss://`; `ssl` and `wss` with the stores of §2.2.1 as socket factory, host name check of the client on |
 | Channels | topic = channel; queue = `$share/<sharedGroup>/<channel>`; wildcards `+`, `#` |
 | QoS | 0, 1, 2 on publish and subscribe; received messages carry their QoS in `osgi.messaging.qos` and `osgi.messaging.retain=true` if retained |
-| Context mapping | content type → content type; content encoding → user property `content-encoding`; headers → user properties (values as String); correlation id → correlation data; reply-to → response topic; TTL → message expiry interval (s) |
+| Context mapping | content type → content type; content encoding → user property `content-encoding`; headers → user properties (values as String); correlation id → correlation data, as UTF-8 text: correlation data of a foreign client that is no UTF-8 is not returned byte for byte; reply-to → response topic; TTL → message expiry interval (s) |
 | Acknowledgement | QoS 1/2 acknowledged after the decision; reject = acknowledge and drop; re-queue (queues only) = republish with user property `requeued`, at most once |
 | Size limit | `maxMessageSize` on publish; the Paho maximum packet size is `maxMessageSize` plus 128 KiB for topic and properties, and is not sent for `maxMessageSize=0`; announced in `osgi.messaging.maxMessageSize` |
 | Fatal | reason codes `0x86`, `0x87`, `0x8A`, `0x8C` |
+| Checked at activation | the scheme of `uri` (`tcp`, `ssl`, `ws`, `wss`), `qos` 0 to 2, `keepAliveInterval` 0 to 65535, `sharedGroup` without `/`, `+`, `#`; a QoS extension above 2 is refused with `FeatureNotSupportedException` |
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -1329,6 +1336,11 @@ subscriptions may receive it twice.
 | Retain | not supported |
 | Size limit | `maxMessageSize` on publish and for received bodies (`setMaxInboundMessageBodySize`, instead of the client's 64 MiB); announced in `osgi.messaging.maxMessageSize` |
 | Fatal | `AuthenticationFailureException` |
+| Checked at activation | the `uri` parses and has the scheme `amqp` or `amqps` (a failure names no part of it: it may carry a password), `heartbeat` 0 to 65535, `maxMessageSize` not negative, `prefetch` at most 65535 |
+| Deadlines | the calls of a channel (declare, bind, consume, close) answer within `connectTimeout` |
+| Channels | one per subscription and one for publishing; a subscribe beyond the broker's `channel_max` (RabbitMQ: 2047) fails with a `MessagingException`, what exists goes on |
+| Threads | besides those of §14.5 the client's own: a reader, a heartbeat and a pool of one consumer thread per processor, for the life of the connection |
+| `durable` on a topic | not applied: the queue of a topic subscription is exclusive and ends with the connection. What is published to a topic while its subscriber is not connected does not reach it, at QoS 1 as well; a queue (§4.3) keeps it |
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -1626,14 +1638,14 @@ An instance with CloudEvents takes CloudEvents only unless `cloudEvents.acceptPl
 | Resource | Bound |
 |---|---|
 | Threads | 1 scheduler + `workerThreads` + 1 callback thread per instance (idle ones end after 30 s); with `virtual`, tasks bounded by the buffers and the handlers' in-flight limits; WebSocket client `maxThreads` |
-| Subscription buffers | `bufferSize` messages and `bufferBytes` payload bytes with `queuePolicy`; per subscription only lower (§7) |
+| Subscription buffers | `bufferSize` messages and `bufferBytes` bytes of payload and headers with `queuePolicy`; per subscription only lower (§7) |
 | Unacknowledged messages | MQTT `receiveMaximum`/`maxInflight`, AMQP `prefetch` |
 | Reply-to handlers | at most `bufferSize` requests in flight per handler, then caller runs |
 | Payload size | `maxMessageSize` (MQTT, MQTT 3.1.1, AMQP, WebSocket; default 1 MiB), checked before sending and on receipt |
 | WebSocket sessions | at most `maxPublishSessions` publish-only sessions (a request names its reply channel; unbounded, a sender could open a session per request) |
 | WebSocket paths | no empty, `.` or `..` segments: no channel leaves the base path |
 | Hub | `maxMessageSize`, `maxConnections` (256), `maxOutgoingFrames` (64, slow sessions closed), `Origin` check against `allowedOrigins`, binds `localhost` by default, **no authentication — trusted networks only** |
-| Re-queue memory (mqtt3) | 1024 fingerprints |
+| Re-queue memory (mqtt3) | 1024 fingerprints, per instance: with several instances on one queue a message all of them reject is re-queued once by each; an equal later message on the topic can be taken for the re-queued one and dropped. `mqtt` carries the marker in the message and is exact |
 | SSE | `maxConnections` (64, then `503`), `maxQueuedFrames` (64, slow clients closed), `maxMessageSize`; no stream without an `SseAuthorizer` unless `authorization=gateway` is set; paths below `basePath` only; `GET` only |
 | Typed Event bridge | nothing without a route and an allow-list; `maxSize` (64 KiB) per event, nesting 32, numbers 64 characters; drops counted, the first per reason logged |
 | Reconnect | minimum delay 10 ms, jittered exponential backoff, gives up after 100 failed attempts in a row (`reconnectMaxAttempts`) |

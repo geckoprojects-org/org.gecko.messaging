@@ -16,6 +16,9 @@ package org.gecko.messaging.amqp;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.gecko.messaging.api.MessagingConstants.*;
 
+import java.util.Locale;
+import java.net.URISyntaxException;
+import java.net.URI;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
@@ -99,6 +102,8 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 	private final int defaultQos;
 	private final String topicExchange;
 	private final int prefetch;
+	/** {@code heartbeat}, seconds. */
+	private final int heartbeat;
 	/** Largest message body sent or received, in bytes. */
 	private final int maxMessageSize;
 	private volatile Connection connection;
@@ -125,13 +130,29 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		if (config.uri() == null) {
 			throw new MessagingException("An AMQP instance needs a 'uri'");
 		}
+		// what would fail on every connect attempt is refused here, once. The URI is not quoted:
+		// it may carry a password, and one with a character a URI does not allow is the usual cause
+		String scheme;
+		try {
+			scheme = new URI(config.uri()).getScheme();
+		} catch (URISyntaxException e) {
+			throw new MessagingException("The 'uri' of AMQP instance " + config.name()
+					+ " is no valid URI; special characters of the user info must be percent-encoded");
+		}
+		if (scheme == null || !Set.of("amqp", "amqps").contains(scheme.toLowerCase(Locale.ROOT))) {
+			throw new MessagingException("The 'uri' of an AMQP instance needs the scheme amqp or amqps");
+		}
+		this.heartbeat = (int) config.number("heartbeat", 30, 0, 65_535);
 		this.defaultQos = (int) config.number("qos", QOS_AT_LEAST_ONCE);
 		if (defaultQos != QOS_AT_MOST_ONCE && defaultQos != QOS_AT_LEAST_ONCE) {
 			throw new MessagingException("AMQP offers QoS 0 and 1, not " + defaultQos);
 		}
 		this.topicExchange = config.string("exchange", "amq.topic");
-		this.maxMessageSize = (int) Math.min(Integer.MAX_VALUE, config.number("maxMessageSize", 1 << 20));
+		this.maxMessageSize = (int) Math.min(Integer.MAX_VALUE, config.number("maxMessageSize", 1 << 20, 0, Long.MAX_VALUE));
 		this.prefetch = receiveWindow("prefetch", 100);
+		if (prefetch > 65_535) {
+			throw new MessagingException("'prefetch' must be at most 65535, not " + prefetch);
+		}
 	}
 
 	@Override
@@ -168,7 +189,12 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 	@Override
 	protected boolean doConnect(long timeoutMillis) throws Exception {
 		ConnectionFactory factory = new ConnectionFactory();
-		factory.setUri(config.uri());
+		try {
+			factory.setUri(config.uri());
+		} catch (URISyntaxException | IllegalArgumentException e) {
+			// not as cause: its message quotes the URI with the user info
+			throw new MessagingException("The 'uri' of AMQP instance " + getName() + " is not accepted by the client");
+		}
 		if (tls.isTls()) {
 			// for amqps the client's own default trusts every certificate and checks no host name:
 			// the stores of the instance or the trust of the JVM instead, and the host name checked
@@ -184,7 +210,10 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		factory.setTopologyRecoveryEnabled(false);
 		factory.setConnectionTimeout((int) timeoutMillis);
 		factory.setHandshakeTimeout((int) timeoutMillis);
-		factory.setRequestedHeartbeat((int) config.number("heartbeat", 30));
+		factory.setRequestedHeartbeat(heartbeat);
+		// declare, bind, consume and close answer within the connect timeout, not the client's
+		// ten minutes: on a line that went silent only the heartbeat would end them
+		factory.setChannelRpcTimeout((int) Math.min(Integer.MAX_VALUE, Math.max(1_000, config.connectTimeout())));
 		// the client's own default is 64 MiB
 		// the client refuses a body of this size or more: one more, so that the largest arrives
 		factory.setMaxInboundMessageBodySize(maxMessageSize <= 0 || maxMessageSize == Integer.MAX_VALUE ? Integer.MAX_VALUE : maxMessageSize + 1);
@@ -201,8 +230,18 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		return false;
 	}
 
-	private Channel openPublishChannel(Connection c) throws IOException {
+	/** @return a new channel; the client answers {@code null} when the connection has none left */
+	private Channel channel(Connection c) throws IOException {
 		Channel ch = c.createChannel();
+		if (ch == null) {
+			throw new MessagingException("AMQP instance " + getName() + " has no channel left: a subscription takes one each, and the"
+					+ " broker allows " + c.getChannelMax() + " on a connection");
+		}
+		return ch;
+	}
+
+	private Channel openPublishChannel(Connection c) throws IOException {
+		Channel ch = channel(c);
 		ch.confirmSelect();
 		ch.addConfirmListener(new ConfirmListener() {
 			@Override
@@ -484,7 +523,7 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		boolean manual = qos != QOS_AT_MOST_ONCE || handle.needsAcknowledger();
 		boolean queue = isQueue(context);
 		String extension = handle.channelExtension();
-		Channel ch = connection().createChannel();
+		Channel ch = channel(connection());
 		try {
 			// at most the subscription's own buffer: the broker stops sending before it is full
 			ch.basicQos(receiveWindow(handle));

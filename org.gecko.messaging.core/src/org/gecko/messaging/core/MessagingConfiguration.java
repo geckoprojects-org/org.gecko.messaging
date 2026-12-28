@@ -164,6 +164,24 @@ public final class MessagingConfiguration {
 	}
 
 	/**
+	 * Returns a long value that must lie in a range, for options checked when the instance is made.
+	 *
+	 * @param key the key
+	 * @param defaultValue the default
+	 * @param min the least value allowed
+	 * @param max the largest value allowed
+	 * @return the value
+	 * @throws MessagingException if the value is no number or outside the range
+	 */
+	public long number(String key, long defaultValue, long min, long max) {
+		long v = number(key, defaultValue);
+		if (v < min || v > max) {
+			throw new MessagingException("'" + key + "' must be between " + min + " and " + max + ", not " + v);
+		}
+		return v;
+	}
+
+	/**
 	 * Returns a boolean value.
 	 *
 	 * @param key the key

@@ -16,6 +16,8 @@ package org.gecko.messaging.mqtt;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.gecko.messaging.api.MessagingConstants.*;
 
+import java.util.Locale;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -109,6 +111,12 @@ public final class MqttInstance extends AbstractMessagingInstance {
 	static final String DEFAULT_SHARED_GROUP = "messaging";
 
 	private final String sharedGroup;
+	/** The client on which a failed hand-back was last warned of. */
+	private volatile Object notGivenBackOn;
+	/** {@code keepAliveInterval}, seconds. */
+	private final int keepAlive;
+	/** {@code sessionExpiryInterval}, seconds. */
+	private final long sessionExpiry;
 	/** Largest packet received and message sent, in bytes. */
 	private final long maxMessageSize;
 	/** {@code receiveMaximum}, at most {@code bufferSize}. */
@@ -142,10 +150,25 @@ public final class MqttInstance extends AbstractMessagingInstance {
 		if (config.uri() == null) {
 			throw new MessagingException("An MQTT instance needs a 'uri'");
 		}
-		this.defaultQos = (int) config.number("qos", QOS_AT_LEAST_ONCE);
+		// what the client would refuse on every connect or publish is refused here, once
+		String scheme;
+		try {
+			scheme = URI.create(config.uri()).getScheme();
+		} catch (IllegalArgumentException e) {
+			scheme = null;
+		}
+		if (scheme == null || !Set.of("tcp", "ssl", "ws", "wss").contains(scheme.toLowerCase(Locale.ROOT))) {
+			throw new MessagingException("The 'uri' of an MQTT instance needs one of the schemes tcp, ssl, ws and wss");
+		}
+		this.defaultQos = (int) config.number("qos", QOS_AT_LEAST_ONCE, 0, 2);
 		this.sharedGroup = config.string("sharedGroup", DEFAULT_SHARED_GROUP);
+		if (sharedGroup.contains("/") || sharedGroup.contains("+") || sharedGroup.contains("#")) {
+			throw new MessagingException("'sharedGroup' must not contain /, + or #: " + sharedGroup);
+		}
+		this.keepAlive = (int) config.number("keepAliveInterval", 30, 0, 65_535);
 		this.maxMessageSize = Math.min(Integer.MAX_VALUE, config.number("maxMessageSize", 1 << 20));
 		this.receiveWindow = receiveWindow("receiveMaximum", 100);
+		this.sessionExpiry = config.number("sessionExpiryInterval", 0, 0, 0xFFFF_FFFFL);
 	}
 
 	@Override
@@ -156,8 +179,8 @@ public final class MqttInstance extends AbstractMessagingInstance {
 		MqttConnectionOptions options = new MqttConnectionOptions();
 		options.setAutomaticReconnect(false);
 		options.setCleanStart(config.bool("cleanStart", true));
-		options.setSessionExpiryInterval(config.number("sessionExpiryInterval", 0));
-		options.setKeepAliveInterval((int) config.number("keepAliveInterval", 30));
+		options.setSessionExpiryInterval(sessionExpiry);
+		options.setKeepAliveInterval(keepAlive);
 		options.setConnectionTimeout((int) Math.max(1, (timeoutMillis + 999) / 1000));
 		options.setReceiveMaximum(receiveWindow);
 		// the limit is that of the payload; a packet carries its topic and properties besides.
@@ -269,8 +292,20 @@ public final class MqttInstance extends AbstractMessagingInstance {
 		return c;
 	}
 
+	/** One warning per connection; the others at FINE: a closed queue subscription gives back a window of messages. */
+	private void notGivenBack(String topic, Throwable e) {
+		Object c = client;
+		Level level = notGivenBackOn == c ? Level.FINE : Level.WARNING;
+		notGivenBackOn = c;
+		LOG.log(level, () -> "MQTT could not give a message on " + topic
+				+ " back to its queue; the broker sends it again after the next connect: " + e);
+	}
+
 	private int qos(MessageContext context) {
 		int q = Extensions.qos(context);
+		if (q > 2) {
+			throw new FeatureNotSupportedException(FEATURE_QOS, "MQTT knows the qualities of service 0, 1 and 2, not " + q);
+		}
 		return q < 0 ? defaultQos : q;
 	}
 
@@ -594,8 +629,7 @@ public final class MqttInstance extends AbstractMessagingInstance {
 				MqttInstance.this.complete(c, message);
 				return;
 			}
-			copy.onSuccess(done -> MqttInstance.this.complete(c, message)).onFailure(e -> LOG.log(Level.WARNING,
-					"MQTT could not give a message on " + topic + " back to its queue; the broker sends it again after the next connect", e));
+			copy.onSuccess(done -> MqttInstance.this.complete(c, message)).onFailure(e -> notGivenBack(topic, e));
 		}
 
 		@Override

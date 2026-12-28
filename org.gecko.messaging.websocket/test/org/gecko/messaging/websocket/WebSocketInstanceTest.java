@@ -40,6 +40,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
 import java.util.logging.Level;
@@ -344,6 +345,75 @@ class WebSocketInstanceTest {
 			logger.setLevel(before);
 		}
 		assertThat(said).isNotEmpty().noneMatch(line -> line.contains("secret"));
+	}
+
+	/**
+	 * The hub closes a session that does not read fast enough. That is the matter of its channel:
+	 * the other channels of the instance lose nothing and the instance stays connected.
+	 */
+	@Test
+	void aSubscriberTheHubClosesForNotKeepingUpCostsOnlyItsChannel() throws Exception {
+		List<ConnectionState> states = new CopyOnWriteArrayList<>();
+		instance.addConnectionListener(e -> states.add(e.state()));
+		CountDownLatch stalled = new CountDownLatch(1);
+		AtomicInteger slow = new AtomicInteger();
+		instance.subscribe("slow").forEach(m -> {
+			try {
+				stalled.await();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			if (m.payload().remaining() == 1) {
+				slow.incrementAndGet(); // a message sent after the session was opened again
+			}
+		});
+		List<Integer> fast = new CopyOnWriteArrayList<>();
+		instance.subscribe("fast").forEach(m -> fast.add(m.payload().getInt()));
+		WebSocketInstance sender = new WebSocketInstance(new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "sender", "uri",
+				"ws://localhost:" + PORT + "/m", "connectTimeout", 3000L)));
+		sender.startStandalone();
+		try {
+			awaitConnected(sender);
+			states.clear();
+			byte[] large = new byte[60_000];
+			int sent = 0;
+			// far more than the hub queues for a session and the sockets hold. The hub also closes
+			// the session of the sender when what comes back to it queues up: such a publish fails
+			for (int round = 0; round < 100; round++) {
+				for (int i = 0; i < 20; i++) {
+					sender.publish(sender.newBuilder().channel("slow").content(ByteBuffer.wrap(large)).buildMessage(), null)
+							.getFailure();
+				}
+				sender.publish(sender.newBuilder().channel("fast").content(ByteBuffer.allocate(4).putInt(0, sent)).buildMessage(),
+						null).getValue();
+				sent++;
+			}
+			int all = sent;
+			long end = System.currentTimeMillis() + 5000;
+			while (fast.size() < all && System.currentTimeMillis() < end) {
+				Thread.sleep(20);
+			}
+			assertThat(fast).as("the fast channel").hasSize(all).isSorted();
+			assertThat(states).as("connection events").isEmpty();
+			// the subscriber reads again, finds its session closed and opens it anew
+			stalled.countDown();
+			end = System.currentTimeMillis() + 10_000;
+			while (instance.reopened() == 0 && System.currentTimeMillis() < end) {
+				Thread.sleep(20);
+			}
+			assertThat(instance.reopened()).as("the session of the slow channel was opened again").isPositive();
+			assertThat(states).as("connection events").isEmpty();
+			int before = slow.get();
+			end = System.currentTimeMillis() + 5000;
+			while (slow.get() == before && System.currentTimeMillis() < end) {
+				sender.publish(message("slow"), null).getValue();
+				Thread.sleep(50);
+			}
+			assertThat(slow.get()).isGreaterThan(before);
+		} finally {
+			stalled.countDown();
+			sender.stop();
+		}
 	}
 
 	private Message message(String channel) {

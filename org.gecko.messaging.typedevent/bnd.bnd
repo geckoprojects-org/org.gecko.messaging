@@ -17,4 +17,5 @@ Bundle-Description: Distributes OSGi Typed Events over a messaging instance: rou
 	org.osgi.util.pushstream;version=latest
 
 -testpath: \
-	assertj-core;version=latest
+	assertj-core;version=latest,\
+	org.osgi.util.function;version=latest

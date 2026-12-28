@@ -14,15 +14,18 @@
 package org.gecko.messaging.mqtt;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.gecko.messaging.api.MessagingConstants.MESSAGING_NAME_PROPERTY;
 
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import org.gecko.messaging.api.MessagingException;
 import org.gecko.messaging.core.MessagingConfiguration;
 import org.junit.jupiter.api.Test;
 
@@ -63,6 +66,20 @@ class MqttInstanceTest {
 
 	private static long clientThreads() {
 		return Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().startsWith("MQTT ")).count();
+	}
+
+	/** What the client would refuse on every connect or publish is refused when the instance is made. */
+	@Test
+	void optionsTheClientWouldRefuseAreRefusedAtActivation() {
+		String[][] bad = { { "uri", "mqtt://localhost:1" }, { "uri", "tls://localhost:1" }, { "qos", "3" }, { "qos", "-1" },
+				{ "keepAliveInterval", "soon" }, { "keepAliveInterval", "70000" }, { "sharedGroup", "a/b" },
+				{ "sharedGroup", "all#" }, { "sessionExpiryInterval", "-1" } };
+		for (String[] option : bad) {
+			Map<String, Object> props = new HashMap<>(Map.of(MESSAGING_NAME_PROPERTY, "m5", "uri", "tcp://localhost:1"));
+			props.put(option[0], option[1]);
+			assertThatThrownBy(() -> new MqttInstance(new MessagingConfiguration(props))).as("%s=%s", option[0], option[1])
+					.isInstanceOf(MessagingException.class).hasMessageContaining(option[0]);
+		}
 	}
 
 }

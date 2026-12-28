@@ -981,6 +981,24 @@ class InMemoryInstanceTest {
 	}
 
 	@Test
+	void theHeadersOfAMessageCountAgainstTheBytesOfTheBuffer() throws Exception {
+		InMemoryInstance i = start(Map.of("queuePolicy", "DISCARD_OLDEST"));
+		MessageContext ctx = i.newBuilder().channel("headers").extensionEntry(EXTENSION_BUFFER_BYTES, 3000L).buildContext();
+		Gate gate = new Gate();
+		i.subscribe(ctx).forEach(gate::handle);
+		await(() -> i.getRuntimeDTO().subscriptions.length == 1);
+		String large = "x".repeat(1000);
+		for (int n = 0; n < 10; n++) {
+			// no payload, all in a header
+			i.publish(i.newBuilder().channel("headers").header("h", large).content(ByteBuffer.allocate(0)).buildMessage(), null)
+					.getValue();
+		}
+		await(() -> i.getRuntimeDTO().subscriptions[0].droppedMessages >= 6);
+		assertThat(i.getRuntimeDTO().subscriptions[0].bufferedBytes).isBetween(1L, 3000L);
+		gate.release.countDown();
+	}
+
+	@Test
 	void discardOldestDiscardsWholeGroups() throws Exception {
 		InMemoryInstance i = start(Map.of("queuePolicy", "DISCARD_OLDEST"));
 		MessageContext ctx = i.newBuilder().channel("video").extensionEntry(EXTENSION_BUFFER_SIZE, 4)
@@ -996,7 +1014,11 @@ class InMemoryInstanceTest {
 		}
 		await(() -> i.getRuntimeDTO().subscriptions[0].droppedMessages >= 3);
 		gate.release.countDown();
-		await(() -> gate.handled.contains("P8"));
+		try {
+			await(() -> gate.handled.contains("P8"));
+		} catch (AssertionError e) {
+			throw new AssertionError("handled " + gate.handled + " dropped " + i.getRuntimeDTO().subscriptions[0].droppedMessages, e);
+		}
 		// every gap in what arrives ends at a key frame: no frame without its group start
 		List<String> handled = gate.handled;
 		for (int n = 1; n < handled.size(); n++) {

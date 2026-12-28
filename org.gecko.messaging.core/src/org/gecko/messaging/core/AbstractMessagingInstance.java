@@ -665,17 +665,33 @@ public abstract class AbstractMessagingInstance {
 		if (state != ConnectionState.CONNECTED) {
 			return;
 		}
+		boolean left = false;
 		for (SubscriptionHandle h : new ArrayList<>(subscriptions)) {
 			if (h.isQueue()) {
 				closeSubscription(h, null);
+				left = true;
 			}
 		}
-		long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.min(config.connectTimeout(), LEAVE_QUEUES_MILLIS));
+		if (!left) {
+			return;
+		}
+		long start = System.nanoTime();
+		long end = start + TimeUnit.MILLISECONDS.toNanos(Math.min(config.connectTimeout(), LEAVE_QUEUES_MILLIS));
+		long quiet = TimeUnit.MILLISECONDS.toNanos(LEAVE_QUEUES_QUIET_MILLIS);
 		synchronized (givenBack) {
 			try {
-				long left;
-				while (givenBack[0] > 0 && (left = end - System.nanoTime()) > 0) {
-					givenBack.wait(Math.max(1, TimeUnit.NANOSECONDS.toMillis(left)));
+				// until no copy is on its way and none was begun for a while: what the broker had
+				// sent before it learned of the end still comes in, one message after the other
+				for (long now = start; now < end; now = System.nanoTime()) {
+					long wait = end - now;
+					if (givenBack[0] == 0) {
+						long since = now - Math.max(start, lastGivenBack);
+						if (since >= quiet) {
+							break;
+						}
+						wait = Math.min(wait, quiet - since);
+					}
+					givenBack.wait(Math.max(1, TimeUnit.NANOSECONDS.toMillis(wait)));
 				}
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
@@ -1153,6 +1169,10 @@ public abstract class AbstractMessagingInstance {
 	private final int[] givenBack = new int[1];
 	/** How long a stop waits at most for what goes back to the queues. */
 	private static final long LEAVE_QUEUES_MILLIS = 2000;
+	/** How long no further message must have gone back before a stop goes on. */
+	private static final long LEAVE_QUEUES_QUIET_MILLIS = 250;
+	/** When the last copy of {@link #publishAgain} was begun, {@link System#nanoTime()}; guarded by givenBack. */
+	private long lastGivenBack;
 
 	/** The context of a message that goes out as it was received: it is encoded already. */
 	private static final class AsReceived extends SimpleMessageContext {
@@ -1180,6 +1200,7 @@ public abstract class AbstractMessagingInstance {
 		Promise<Void> copy;
 		synchronized (givenBack) {
 			givenBack[0]++;
+			lastGivenBack = System.nanoTime();
 		}
 		try {
 			copy = handOver(new AsReceived(received), ByteBuffer.wrap(payload), Room.NONE, null);
