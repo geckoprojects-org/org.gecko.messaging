@@ -639,6 +639,7 @@ public abstract class AbstractMessagingInstance {
 				LOG.log(Level.FINE, "Closing the reply-to whiteboard failed", e);
 			}
 		}
+		leaveInternal();
 		leaveQueues();
 		setState(ConnectionState.CLOSED, false, false, null);
 		publishWait.failAll("is stopped");
@@ -668,6 +669,24 @@ public abstract class AbstractMessagingInstance {
 		scheduler.shutdownNow();
 		shutdown(workers);
 		shutdown(callbacks);
+	}
+
+	/**
+	 * Ends the subscriptions of the instance itself while the connection still stands, so that
+	 * they are taken off the broker: reply channels are generated anew with each start, and a
+	 * session the broker keeps would collect one more with each restart. The subscriptions of the
+	 * application are not unsubscribed: they are what such a session is kept for.
+	 */
+	private void leaveInternal() {
+		replyTo.close();
+		if (state != ConnectionState.CONNECTED) {
+			return;
+		}
+		for (SubscriptionHandle h : new ArrayList<>(subscriptions)) {
+			if (h.isInternal()) {
+				closeSubscription(h, null);
+			}
+		}
 	}
 
 	/**

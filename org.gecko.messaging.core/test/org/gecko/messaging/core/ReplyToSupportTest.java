@@ -65,6 +65,24 @@ class ReplyToSupportTest {
 		assertThat(new String(SimpleMessage.bytes(own.getValue()), UTF_8)).isEqualTo("pong");
 	}
 
+	/** A session the broker keeps would collect one generated reply channel with each restart. */
+	@Test
+	void stopTakesTheReplySubscriptionOffTheBroker() throws Exception {
+		instance = new ByHandInstance(Map.of(), subscriptions, published, new CopyOnWriteArrayList<>());
+		instance.startStandalone();
+		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
+		instance.subscribe("app").forEach(m -> { });
+		Promise<Message> pending = instance.replyToPublisher()
+				.publishWithReply(instance.newBuilder().channel("service").content(ByteBuffer.wrap("a".getBytes(UTF_8))).buildMessage());
+		await(() -> instance.onBroker.size() == 2);
+
+		instance.stop();
+
+		assertThat(pending.getFailure()).isInstanceOf(MessagingException.class);
+		// the subscription of the application is what a kept session is for
+		assertThat(instance.onBroker).extracting(SubscriptionHandle::channel).containsExactly("app");
+	}
+
 	private static void await(BooleanSupplier condition) throws InterruptedException {
 		long end = System.currentTimeMillis() + 5000;
 		while (!condition.getAsBoolean()) {

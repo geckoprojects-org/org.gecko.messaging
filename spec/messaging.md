@@ -104,9 +104,13 @@ registers a reply-to handler whose `osgi.messaging.target` selects the instance.
 3. `start` registers the services (§2.3), opens the `ConnectionListener` tracker and, if
    `replyToSubscription` is announced, the reply-to whiteboard, then schedules the first connect
    attempt immediately.
-4. `stop` (deactivation) closes the whiteboard, fires `CLOSED`, unregisters the services, fails
-   waiting reply-to exchanges, closes every subscription stream (normal close event), disconnects
-   and releases all threads.
+4. `stop` (deactivation) closes the whiteboard, fails waiting reply-to exchanges and takes the
+   subscriptions of the instance itself (reply channels, sessions) off the broker, fires
+   `CLOSED`, unregisters the services, closes every subscription stream (normal close event),
+   disconnects and releases all threads. The subscriptions of the application are not
+   unsubscribed on the broker: a session the broker keeps (MQTT `cleanStart=false`) keeps them,
+   which is what it is kept for; the generated reply channels are new with each start and would
+   pile up in it.
 
 Threads: one scheduler thread (connect attempts, timeouts), at most `workerThreads` delivery
 threads, which run the subscription streams and the handlers, and one thread for promise
