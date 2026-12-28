@@ -26,9 +26,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -89,6 +91,8 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 	/** Messages of a channel session read ahead of the slowest subscription: the buffer size. */
 	private final int window;
 	private WebSocketClient client;
+	/** Set by {@link #doClose()}: no client is made after it. */
+	private boolean closed;
 	/** The session on the base URI: the hub is reachable while it is open. */
 	private volatile ChannelSession control;
 	/** Sessions by channel. */
@@ -113,7 +117,14 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			throw new MessagingException("A WebSocket instance needs a 'uri'");
 		}
 		String u = config.uri();
-		this.base = URI.create(u.endsWith("/") ? u.substring(0, u.length() - 1) : u);
+		URI given = URI.create(u.endsWith("/") ? u.substring(0, u.length() - 1) : u);
+		try {
+			// without the user info: the client sends no credentials from a URI, and the URI is
+			// named in the messages of failures
+			this.base = new URI(given.getScheme(), null, given.getHost(), given.getPort(), given.getPath(), null, null);
+		} catch (URISyntaxException e) {
+			throw new MessagingException("The 'uri' of a WebSocket instance is no valid URI", e);
+		}
 		this.keepAliveMillis = TimeUnit.SECONDS.toMillis(config.number("keepAliveInterval", 30));
 		this.window = config.bufferSize();
 		this.maxPublishSessions = (int) Math.max(1, config.number("maxPublishSessions", 16));
@@ -122,7 +133,11 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 
 	// ------------------------------------------------------------------ connection
 
-	private synchronized WebSocketClient client() throws Exception {
+	synchronized WebSocketClient client() throws Exception {
+		if (closed) {
+			// a publish or a connect that overlapped the stop would leave a client nobody stops
+			throw new MessagingException("WebSocket instance " + getName() + " is closed");
+		}
 		if (client == null) {
 			QueuedThreadPool threads = new QueuedThreadPool((int) config.number("maxThreads", 8), 1);
 			threads.setName("msg-" + getName() + "-ws");
@@ -159,6 +174,8 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 	protected boolean doConnect(long timeoutMillis) throws Exception {
 		WebSocketClient c = client();
 		c.setConnectTimeout(timeoutMillis);
+		// the core subscribes anew what is still open; what was closed meanwhile is not on the hub
+		subscriptions.clear();
 		control = open(base, null, timeoutMillis);
 		pings = scheduler().scheduleWithFixedDelay(this::ping, keepAliveMillis, keepAliveMillis, TimeUnit.MILLISECONDS);
 		// the hub keeps no state between connections
@@ -181,6 +198,8 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			all = new ArrayList<>(sessions.values());
 			sessions.clear();
 			publishOnly.clear();
+			// a subscription closed while not connected is never unsubscribed: none stays here
+			subscriptions.clear();
 		}
 		all.forEach(ChannelSession::close);
 	}
@@ -191,6 +210,7 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		synchronized (this) {
 			c = client;
 			client = null;
+			closed = true;
 		}
 		if (c != null) {
 			try {
@@ -218,10 +238,17 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 
 	private ChannelSession open(URI uri, String channel, long timeoutMillis) throws Exception {
 		ChannelSession s = new ChannelSession(channel);
+		CompletableFuture<Session> opening = client().connect(s, uri);
 		try {
-			client().connect(s, uri).get(timeoutMillis, TimeUnit.MILLISECONDS);
+			opening.get(timeoutMillis, TimeUnit.MILLISECONDS);
 		} catch (ExecutionException e) {
 			throw e.getCause() instanceof Exception x ? x : e;
+		} catch (TimeoutException | InterruptedException e) {
+			// the upgrade may still be answered: a session that opens now is in no map, and would
+			// deliver every message of its channel a second time
+			s.close();
+			opening.cancel(true);
+			throw e;
 		}
 		return s;
 	}
@@ -253,7 +280,7 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		}
 		String path = (base.getPath() == null ? "" : base.getPath()) + "/" + channel;
 		// the multi-argument constructor quotes what a path must not contain
-		return new URI(base.getScheme(), base.getUserInfo(), base.getHost(), base.getPort(), path, null, null);
+		return new URI(base.getScheme(), null, base.getHost(), base.getPort(), path, null, null);
 	}
 
 	// ------------------------------------------------------------------ publish
@@ -261,19 +288,29 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 	@Override
 	protected Promise<Void> doPublish(SimpleMessageContext context, ByteBuffer payload) throws Exception {
 		String channel = context.getChannel();
-		ChannelSession s = session(channel);
-		if (!subscriptions.containsKey(channel)) {
-			publishedOnly(channel);
-		}
 		Deferred<Void> deferred = promises.deferred();
-		s.send(payload, Callback.from(() -> deferred.resolve(null), deferred::fail));
-		return deferred.getPromise();
+		Callback sent = Callback.from(() -> deferred.resolve(null), deferred::fail);
+		// a session found here can be closed before the send, by the end of the last subscription
+		// of its channel or as the eldest of the publish-only ones: then the next one is taken
+		for (int i = 0; i < 3; i++) {
+			ChannelSession s = session(channel);
+			if (!subscriptions.containsKey(channel)) {
+				publishedOnly(channel);
+			}
+			if (s.send(payload, sent)) {
+				return deferred.getPromise();
+			}
+		}
+		throw new MessagingException("The WebSocket session of " + channel + " is closed");
 	}
 
 	/** Keeps at most maxPublishSessions sessions of channels without subscription open. */
 	private void publishedOnly(String channel) {
 		List<ChannelSession> evicted = new ArrayList<>();
 		synchronized (sessions) {
+			if (subscriptions.containsKey(channel)) {
+				return; // subscribed meanwhile
+			}
 			publishOnly.put(channel, Boolean.TRUE);
 			Iterator<String> eldest = publishOnly.keySet().iterator();
 			while (publishOnly.size() > maxPublishSessions) {
@@ -301,27 +338,37 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 	@Override
 	protected void doSubscribe(SubscriptionHandle handle) throws Exception {
 		String channel = handle.channel();
-		subscriptions.computeIfAbsent(channel, c -> new SubscriptionGroup(false)).add(handle, 0);
+		// under the lock of the sessions: the group and the session of a channel change together,
+		// so that the end of the last subscription cannot take the session of a new one
 		synchronized (sessions) {
+			subscriptions.computeIfAbsent(channel, c -> new SubscriptionGroup(false)).add(handle, 0);
 			publishOnly.remove(channel);
-		}
-		try {
-			session(channel);
-		} catch (Exception e) {
-			unsubscribeLocal(handle);
-			throw e;
+			try {
+				session(channel);
+			} catch (Exception e) {
+				unsubscribeLocal(handle);
+				throw e;
+			}
 		}
 	}
 
 	@Override
 	protected void doUnsubscribe(SubscriptionHandle handle) {
-		if (unsubscribeLocal(handle)) {
-			// the last subscription of the channel: its session goes, a publish opens a new one
-			ChannelSession s = sessions.remove(handle.channel());
-			if (s != null) {
-				s.close();
+		ChannelSession s = null;
+		synchronized (sessions) {
+			if (unsubscribeLocal(handle)) {
+				// the last subscription of the channel: its session goes, a publish opens a new one
+				s = sessions.remove(handle.channel());
 			}
 		}
+		if (s != null) {
+			s.close();
+		}
+	}
+
+	/** @return the channels with a subscription, for tests */
+	int subscribedChannels() {
+		return subscriptions.size();
 	}
 
 	/** @return {@code true} if it was the last subscription of its channel */
@@ -380,13 +427,14 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			return s != null && s.isOpen();
 		}
 
-		void send(ByteBuffer payload, Callback callback) {
+		/** @return {@code false} if the session is closed: nothing was sent and the callback not called */
+		boolean send(ByteBuffer payload, Callback callback) {
 			Session s = session;
-			if (s == null || !s.isOpen()) {
-				callback.fail(new MessagingException("The WebSocket session of " + channel + " is closed"));
-				return;
+			if (closing || s == null || !s.isOpen()) {
+				return false;
 			}
 			s.sendBinary(payload, callback);
+			return true;
 		}
 
 		void ping() {
@@ -407,6 +455,11 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		@Override
 		public void onWebSocketOpen(Session s) {
 			session = s;
+			if (closing) {
+				// given up while it opened
+				s.close(StatusCode.NORMAL, null, Callback.NOOP);
+				return;
+			}
 			s.demand();
 		}
 
