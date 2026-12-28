@@ -124,6 +124,11 @@ public final class MqttInstance extends AbstractMessagingInstance {
 	 */
 	private final Map<String, Long> leaving = new ConcurrentHashMap<>();
 	private static final long LEAVING_GRACE_NANOS = TimeUnit.SECONDS.toNanos(10);
+	/**
+	 * What a packet may carry besides the largest payload: topic, properties and header. A
+	 * message with more is refused on publish, as a receiver with the same limit could not take it.
+	 */
+	static final int PACKET_OVERHEAD = 1 << 17;
 	/** The broker's receive maximum of the current connection, from its CONNACK. */
 	private volatile int serverReceiveMaximum = 65_535;
 
@@ -155,7 +160,9 @@ public final class MqttInstance extends AbstractMessagingInstance {
 		options.setKeepAliveInterval((int) config.number("keepAliveInterval", 30));
 		options.setConnectionTimeout((int) Math.max(1, (timeoutMillis + 999) / 1000));
 		options.setReceiveMaximum(receiveWindow);
-		options.setMaximumPacketSize(maxMessageSize);
+		// the limit is that of the payload; a packet carries its topic and properties besides.
+		// No limit is not sent: zero is a protocol error
+		options.setMaximumPacketSize(maxMessageSize == 0 ? null : maxMessageSize + PACKET_OVERHEAD);
 		if (config.username() != null) {
 			options.setUserName(config.username());
 		}
@@ -306,6 +313,18 @@ public final class MqttInstance extends AbstractMessagingInstance {
 			props.setUserProperties(user);
 		}
 		message.setProperties(props);
+		if (maxMessageSize > 0) {
+			// an upper bound of the encoded size: every string has a length of two bytes
+			long besides = 64L + utf8(context.getChannel()) + utf8(context.getContentType()) + utf8(context.getReplyToChannel())
+					+ utf8(context.getCorrelationId());
+			for (UserProperty u : user) {
+				besides += 5L + utf8(u.getKey()) + utf8(u.getValue());
+			}
+			if (besides > PACKET_OVERHEAD) {
+				throw new MessagingException("The channel and headers of a message for " + context.getChannel() + " take "
+						+ besides + " bytes, more than the " + PACKET_OVERHEAD + " a message may carry besides its payload");
+			}
+		}
 		Deferred<Void> deferred = promises.deferred();
 		client().publish(context.getChannel(), message, null, new MqttActionListener() {
 			@Override
@@ -319,6 +338,11 @@ public final class MqttInstance extends AbstractMessagingInstance {
 			}
 		});
 		return deferred.getPromise();
+	}
+
+	private static long utf8(String s) {
+		// three bytes are the most a char takes
+		return s == null ? 0 : 2L + 3L * s.length();
 	}
 
 	// ------------------------------------------------------------------ subscribe

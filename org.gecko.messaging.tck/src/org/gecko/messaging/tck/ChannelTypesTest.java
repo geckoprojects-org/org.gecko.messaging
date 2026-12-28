@@ -29,6 +29,8 @@ import org.gecko.messaging.api.Message;
 import org.gecko.messaging.api.MessageContext;
 import org.gecko.messaging.api.MessageContextBuilder;
 import org.gecko.messaging.api.MessageSubscription;
+import org.gecko.messaging.api.acknowledge.AcknowledgeMessageContext;
+import org.gecko.messaging.api.acknowledge.AcknowledgeMessageContextBuilder;
 import org.junit.jupiter.api.Test;
 import org.osgi.util.promise.Promise;
 import org.osgi.util.pushstream.PushStream;
@@ -68,8 +70,17 @@ public class ChannelTypesTest extends AbstractMessagingTest {
 			Set<String> received = ConcurrentHashMap.newKeySet();
 			PushStream<Message> staying = track(subscription.subscribe(queue));
 			staying.forEach(m -> received.add(Tck.text(m)));
-			PushStream<Message> leaving = track(leaver.service(MessageSubscription.class).subscribe(queue));
-			leaving.forEach(m -> received.add(Tck.text(m)));
+			// with automatic acknowledgement a message is settled when the stream takes it, also
+			// one a closing stream then drops; here the receiver settles what it has processed
+			MessageContext manual = builder().channel(queue.getChannel()).extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE)
+					.extensionEntry(EXTENSION_AUTO_CREATE, tck.has(FEATURE_AUTO_CREATE) ? Boolean.TRUE : null)
+					.adapt(AcknowledgeMessageContextBuilder.class).manualAcknowledge().requeueOnReject(true).messageContextBuilder()
+					.buildContext();
+			PushStream<Message> leaving = track(leaver.service(MessageSubscription.class).subscribe(manual));
+			leaving.forEach(m -> {
+				received.add(Tck.text(m));
+				((AcknowledgeMessageContext) m.getContext()).getAcknowledgeHandler().acknowledge();
+			});
 			int n = 2000;
 			List<Promise<Void>> sent = new ArrayList<>();
 			for (int i = 0; i < n; i++) {

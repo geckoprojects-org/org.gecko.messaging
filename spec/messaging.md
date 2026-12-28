@@ -455,7 +455,11 @@ subscribers; an empty payload clears it (MQTT, memory). Not on queues.
 **Size limits**: an instance that limits payloads SHOULD announce the limit in
 `osgi.messaging.maxMessageSize` and MUST fail a larger publish before sending (MSG205). MQTT,
 MQTT 3.1.1, AMQP and WebSocket limit to `maxMessageSize` (default 1 MiB), sent and received; the
-in-memory binding has no limit.
+in-memory binding has no limit. The limit is that of the payload: a payload of exactly the
+announced size MUST arrive at an instance with the same limit. What a protocol counts besides
+(topic, properties, frame header) gets room of its own: the MQTT bindings accept packets of
+`maxMessageSize` plus 128 KiB, and MQTT 5 refuses a publish whose channel and headers exceed
+that room.
 
 ### 6.1 Publishing a Stream
 
@@ -1232,7 +1236,7 @@ is publish-only and always structured (§13.9).
 | QoS | 0, 1, 2 on publish and subscribe; received messages carry their QoS in `osgi.messaging.qos` and `osgi.messaging.retain=true` if retained |
 | Context mapping | content type → content type; content encoding → user property `content-encoding`; headers → user properties (values as String); correlation id → correlation data; reply-to → response topic; TTL → message expiry interval (s) |
 | Acknowledgement | QoS 1/2 acknowledged after the decision; reject = acknowledge and drop; re-queue (queues only) = republish with user property `requeued`, at most once |
-| Size limit | `maxMessageSize` on publish and as Paho maximum packet size; announced in `osgi.messaging.maxMessageSize` |
+| Size limit | `maxMessageSize` on publish; the Paho maximum packet size is `maxMessageSize` plus 128 KiB for topic and properties, and is not sent for `maxMessageSize=0`; announced in `osgi.messaging.maxMessageSize` |
 | Fatal | reason codes `0x86`, `0x87`, `0x8A`, `0x8C` |
 
 | Key | Default | Meaning |
@@ -1273,7 +1277,7 @@ A binding of its own for brokers and devices without MQTT 5.
 | `keepAliveInterval` | `30` | s |
 | `maxInflight` | `100` | in-flight messages |
 | `qos` | `1` | default QoS |
-| `maxMessageSize` | `1048576` | bytes, sent and largest inbound packet |
+| `maxMessageSize` | `1048576` | bytes, payload sent and received; the largest inbound packet is 128 KiB more |
 | `sharedGroup` | `messaging` (`DEFAULT_SHARED_GROUP`) | group of shared subscriptions; one group for all instances, so every instance on a queue competes |
 
 Shared broker subscriptions as mqtt. MQTT 3.1.1 has no retain handling: when a filter is

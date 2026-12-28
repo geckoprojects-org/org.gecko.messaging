@@ -179,7 +179,8 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		factory.setHandshakeTimeout((int) timeoutMillis);
 		factory.setRequestedHeartbeat((int) config.number("heartbeat", 30));
 		// the client's own default is 64 MiB
-		factory.setMaxInboundMessageBodySize(maxMessageSize);
+		// the client refuses a body of this size or more: one more, so that the largest arrives
+		factory.setMaxInboundMessageBodySize(maxMessageSize <= 0 || maxMessageSize == Integer.MAX_VALUE ? Integer.MAX_VALUE : maxMessageSize + 1);
 		Connection c = factory.newConnection(config.clientId());
 		c.addShutdownListener(cause -> {
 			if (connection == c && !cause.isInitiatedByApplication()) {

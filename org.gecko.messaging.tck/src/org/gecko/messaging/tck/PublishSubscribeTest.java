@@ -14,7 +14,9 @@
 package org.gecko.messaging.tck;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.gecko.messaging.api.MessagingConstants.FEATURE_CLOUD_EVENTS;
 import static org.gecko.messaging.api.MessagingConstants.FEATURE_PUBLISH_SUBSCRIBE;
+import static org.gecko.messaging.api.MessagingConstants.MESSAGING_MAX_MESSAGE_SIZE_PROPERTY;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.ByteBuffer;
@@ -27,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.gecko.messaging.api.Message;
 import org.gecko.messaging.api.MessageContext;
+import org.gecko.messaging.api.runtime.MessageServiceRuntime;
 import org.junit.jupiter.api.Test;
 import org.osgi.util.pushstream.PushStream;
 
@@ -60,6 +63,29 @@ public class PublishSubscribeTest extends AbstractMessagingTest {
 		payload.get(got);
 		assertThat(got).containsExactly(all);
 		assertThat(received.get(0).payload().isReadOnly()).as("received payload is read-only").isTrue();
+	}
+
+	/**
+	 * The size an instance announces is the size of a payload it sends and receives: a message
+	 * of exactly that size arrives at an instance with the same limit, and costs no connection.
+	 */
+	@Test
+	void aPayloadOfTheLargestSizeAnnouncedArrives() throws Exception {
+		assumeTrue(!tck.has(FEATURE_CLOUD_EVENTS), "the envelope adds to the payload");
+		Object announced = tck.reference(MessageServiceRuntime.class).getProperty(MESSAGING_MAX_MESSAGE_SIZE_PROPERTY);
+		assumeTrue(announced instanceof Number n && n.longValue() > 0 && n.longValue() <= 16 << 20, "no limit announced");
+		int largest = ((Number) announced).intValue();
+		MessageServiceRuntime runtime = tck.service(MessageServiceRuntime.class);
+		long reconnects = runtime.getRuntimeDTO().reconnects;
+		String channel = tck.channel("largest");
+		List<Message> received = collect(channel);
+		for (int size : new int[] { largest - 100, largest - 1, largest }) {
+			publisher.publish(builder().channel(channel).content(ByteBuffer.wrap(new byte[size])).buildMessage()).getValue();
+		}
+		publisher.publish(text(channel, "after")).getValue();
+		tck.awaitSize(received, 4);
+		assertThat(received).extracting(m -> m.payload().remaining()).containsExactly(largest - 100, largest - 1, largest, 5);
+		assertThat(runtime.getRuntimeDTO().reconnects).as("reconnects").isEqualTo(reconnects);
 	}
 
 	@Test

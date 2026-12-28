@@ -110,6 +110,8 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 	 */
 	private final Map<String, Long> leaving = new ConcurrentHashMap<>();
 	private static final long LEAVING_GRACE_NANOS = TimeUnit.SECONDS.toNanos(10);
+	/** What a packet may carry besides the largest payload: the topic (at most 65535 bytes) and the header. */
+	static final int PACKET_OVERHEAD = 1 << 17;
 	/** Most fingerprints of re-queued messages kept, see {@link #requeue}. */
 	static final int REQUEUE_MEMORY = 1024;
 
@@ -162,7 +164,8 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 		options.setKeepAliveInterval((int) config.number("keepAliveInterval", 30));
 		options.setConnectionTimeout((int) Math.max(1, (timeoutMillis + 999) / 1000));
 		options.setMaxInflight((int) config.number("maxInflight", 100));
-		options.setMaxInboundPacketSize((int) maxMessageSize);
+		// the limit is that of the payload; a packet carries its topic and header besides
+		options.setMaxInboundPacketSize(maxMessageSize == 0 ? 0 : (int) Math.min(Integer.MAX_VALUE, maxMessageSize + PACKET_OVERHEAD));
 		if (config.username() != null) {
 			options.setUserName(config.username());
 		}
