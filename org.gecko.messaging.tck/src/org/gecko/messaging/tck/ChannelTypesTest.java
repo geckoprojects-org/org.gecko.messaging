@@ -100,7 +100,9 @@ public class ChannelTypesTest extends AbstractMessagingTest {
 			other.awaitConnected();
 			MessageSubscription stays = senderLeaves ? other.service(MessageSubscription.class) : subscription;
 			MessageSubscription leaves = senderLeaves ? subscription : other.service(MessageSubscription.class);
-			int burst = senderLeaves ? 100 : 50;
+			// half a send window: what the leaving receiver gives back to the queue goes through
+			// the same window as the publishes of its instance
+			int burst = 50;
 			MessageContext queue = builder().channel(tck.channel("leaving")).extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE)
 					.extensionEntry(EXTENSION_AUTO_CREATE, tck.has(FEATURE_AUTO_CREATE) ? Boolean.TRUE : null).buildContext();
 			Set<String> received = ConcurrentHashMap.newKeySet();
