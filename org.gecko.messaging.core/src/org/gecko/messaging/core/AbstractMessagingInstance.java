@@ -1588,18 +1588,31 @@ public abstract class AbstractMessagingInstance {
 			throw new MessagingException("Messaging instance " + config.name() + " is " + (stopped ? "stopped" : "closed"));
 		}
 		// while a connection is being made the restore after it subscribes what is in the set
+		Exception lost = null;
 		if (state == ConnectionState.CONNECTED && connecting.readLock().tryLock()) {
 			try {
 				if (state == ConnectionState.CONNECTED) {
 					subscribeOnce(h);
 				}
 			} catch (Exception e) {
-				subscriptions.remove(h);
-				h.markClosed();
-				throw e;
+				if (state == ConnectionState.CONNECTED && linkUp()) {
+					// refused on a standing connection
+					subscriptions.remove(h);
+					h.markClosed();
+					throw e;
+				}
+				// the connection broke under it: as one made while not connected, it stays and
+				// the next connect makes it
+				lost = e;
 			} finally {
 				connecting.readLock().unlock();
 			}
+		}
+		if (lost != null) {
+			Exception cause = lost;
+			LOG.log(Level.FINE, () -> "Connection lost while subscribing " + h + ": " + cause);
+			// the protocol may report the loss later (then ignored) or never
+			connectionLost(cause);
 		}
 		return h;
 	}

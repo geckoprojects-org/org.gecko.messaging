@@ -43,6 +43,8 @@ final class ByHandInstance extends AbstractMessagingInstance {
 	final Map<String, Integer> made = new ConcurrentHashMap<>();
 	/** The subscriptions the broker has on the current connection. */
 	final Set<SubscriptionHandle> onBroker = ConcurrentHashMap.newKeySet();
+	/** Run by each subscribe on the protocol, before it is recorded; what it throws, the subscribe throws. */
+	volatile Runnable onSubscribe;
 	/** Run at the end of each connect that succeeds. */
 	volatile Runnable onConnect;
 	volatile int connects;
@@ -132,6 +134,10 @@ final class ByHandInstance extends AbstractMessagingInstance {
 
 	@Override
 	protected void doSubscribe(SubscriptionHandle handle) {
+		Runnable hook = onSubscribe;
+		if (hook != null) {
+			hook.run();
+		}
 		subscriptions.add(handle);
 		made.merge(System.identityHashCode(handle) + "@" + connects, 1, Integer::sum);
 		onBroker.add(handle);

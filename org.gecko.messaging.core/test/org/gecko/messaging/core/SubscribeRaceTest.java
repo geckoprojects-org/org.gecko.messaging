@@ -14,6 +14,7 @@
 package org.gecko.messaging.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -44,6 +45,36 @@ class SubscribeRaceTest {
 	@AfterEach
 	void stop() {
 		instance.stop();
+	}
+
+	/** As one made while not connected: it is made on the next connect. */
+	@Test
+	void aSubscribeAtTheMomentTheConnectionBreaksStays() throws Exception {
+		start();
+		instance.onSubscribe = () -> {
+			instance.onSubscribe = null;
+			// the link goes down under the subscribe, and the protocol does not report it
+			instance.up = false;
+			throw new IllegalStateException("broken pipe");
+		};
+		List<Message> received = new CopyOnWriteArrayList<>();
+		instance.subscribe("late").forEach(received::add).onFailure(f -> received.add(null));
+		await(() -> instance.getConnectionState() != ConnectionState.CONNECTED);
+		assertThat(received).as("the stream did not fail").isEmpty();
+		instance.up = true;
+		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED && instance.onBroker.size() == 1);
+		assertThat(instance.onBroker.iterator().next().context().getChannel()).isEqualTo("late");
+	}
+
+	/** Refused on a standing connection: the broker would refuse it again. */
+	@Test
+	void aSubscribeRefusedOnAStandingConnectionFails() throws Exception {
+		start();
+		instance.onSubscribe = () -> {
+			throw new IllegalStateException("not allowed");
+		};
+		assertThatThrownBy(() -> instance.subscribe("refused").forEach(m -> { })).hasStackTraceContaining("not allowed");
+		assertThat(instance.getConnectionState()).isEqualTo(ConnectionState.CONNECTED);
 	}
 
 	private void start() throws Exception {
