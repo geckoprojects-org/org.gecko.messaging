@@ -12,6 +12,7 @@
 #   TEST_CPUS   cores of the test JVM (taskset), default: no pinning
 #   BROKER_CPUS cores of the broker containers of docker/brokers.sh (gecko-msg-*, podman update),
 #               default: no pinning
+#   RUN_TIMEOUT seconds one setup may take, default 900: a profile that hangs ends the run, not the round
 #   LOAD_SCALE, LOAD_PAYLOAD as in load.bndrun
 #
 # Known to hang, left out until fixed (docs/review.md): the session echo on the edge instance of
@@ -30,9 +31,16 @@ out="performance/results/$(date +%Y-%m-%d-%H%M)"
 mkdir -p "$out"
 
 if [ -n "${BROKER_CPUS:-}" ]; then
-	for c in $(podman ps --format '{{.Names}}' | grep -E '^gecko-msg-' || true); do
-		podman update --cpuset-cpus "$BROKER_CPUS" "$c" >/dev/null && echo "broker $c on cores $BROKER_CPUS"
-	done
+	# only where the cpuset controller is delegated: without it the update fails, but stays in the
+	# configuration of the container, which then does not start again
+	if grep -qw cpuset "/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.subtree_control" 2>/dev/null; then
+		for c in $(podman ps --format '{{.Names}}' | grep -E '^gecko-msg-' || true); do
+			podman update --cpuset-cpus "$BROKER_CPUS" "$c" >/dev/null && echo "broker $c on cores $BROKER_CPUS"
+		done
+	else
+		echo "brokers not bound to cores: the cpuset controller is not delegated to this user"
+		BROKER_CPUS=""
+	fi
 fi
 run=()
 if [ -n "${TEST_CPUS:-}" ]; then
@@ -64,7 +72,7 @@ for round in $(seq 1 "$rounds"); do
 		file="$PWD/$out/$binding-$instance-r$round.jsonl"
 		echo "round $round: $binding $instance"
 		if ! LOAD_INSTANCE="$instance" LOAD_RESULTS="$file" LOAD_SKIP="${LOAD_SKIP:-$(skip_for "$setup")}" \
-				"${run[@]}" ./gradlew -q \
+				timeout "${RUN_TIMEOUT:-900}" "${run[@]}" ./gradlew -q \
 				":org.gecko.messaging.$binding.tck:testrun.load" > "$out/$binding-$instance-r$round.log" 2>&1; then
 			echo "  FAILED, see $out/$binding-$instance-r$round.log"
 			failed=1
