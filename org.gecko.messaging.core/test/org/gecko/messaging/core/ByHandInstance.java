@@ -45,6 +45,8 @@ final class ByHandInstance extends AbstractMessagingInstance {
 	final Set<SubscriptionHandle> onBroker = ConcurrentHashMap.newKeySet();
 	/** Run by each subscribe on the protocol, before it is recorded; what it throws, the subscribe throws. */
 	volatile Runnable onSubscribe;
+	/** How long each connect takes. */
+	volatile long connectMillis;
 	/** Run at the end of each connect that succeeds. */
 	volatile Runnable onConnect;
 	volatile int connects;
@@ -71,6 +73,14 @@ final class ByHandInstance extends AbstractMessagingInstance {
 
 	@Override
 	protected boolean doConnect(long timeoutMillis) throws IOException {
+		long takes = connectMillis;
+		if (takes > 0) {
+			try {
+				Thread.sleep(takes);
+			} catch (InterruptedException e) {
+				throw new IOException("interrupted", e);
+			}
+		}
 		if (!up) {
 			throw new IOException("down");
 		}

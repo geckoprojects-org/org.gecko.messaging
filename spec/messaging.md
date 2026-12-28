@@ -112,7 +112,8 @@ registers a reply-to handler whose `osgi.messaging.target` selects the instance.
    which is what it is kept for; the generated reply channels are new with each start and would
    pile up in it.
 
-Threads: one scheduler thread (connect attempts, timeouts), at most `workerThreads` delivery
+Threads: one scheduler thread (timeouts), one thread for the time of a connect attempt, so
+that no timeout runs late while the instance connects, at most `workerThreads` delivery
 threads, which run the subscription streams and the handlers, and one thread for promise
 callbacks and connection events, started on demand — all time out after 30 s idle. With
 `workerThreads=virtual` delivery runs on a virtual thread per task. An implementation MUST NOT

@@ -32,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
@@ -123,6 +124,8 @@ public abstract class AbstractMessagingInstance {
 	 * workers, so that handlers blocking the workers never hold back what releases them.
 	 */
 	private final ThreadPoolExecutor callbacks;
+	/** The connect attempts: one thread, started on demand, apart from the scheduler and its timers. */
+	private final ThreadPoolExecutor connector;
 	/** The one thread of {@link #callbacks} at this time. */
 	private volatile Thread callbackThread;
 	private final SerialExecutor events;
@@ -234,6 +237,9 @@ public abstract class AbstractMessagingInstance {
 		this.scheduler.setKeepAliveTime(30, TimeUnit.SECONDS);
 		this.scheduler.allowCoreThreadTimeOut(true);
 		this.scheduler.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+		// one attempt after the other, on a thread that is there only while the instance connects
+		this.connector = new ThreadPoolExecutor(0, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+				threads("msg-" + name + "-connect"));
 		if (config.virtualWorkers()) {
 			// a virtual thread per task: a handler that blocks holds back no other; the buffers and
 			// the in-flight limits of the handlers bound the tasks
@@ -586,7 +592,7 @@ public abstract class AbstractMessagingInstance {
 		osgi = binding;
 		binding.open();
 		synchronized (stateLock) {
-			pendingConnect = scheduler.schedule(this::connectAttempt, 0, TimeUnit.MILLISECONDS);
+			pendingConnect = scheduler.schedule(this::startConnectAttempt, 0, TimeUnit.MILLISECONDS);
 		}
 	}
 
@@ -619,7 +625,7 @@ public abstract class AbstractMessagingInstance {
 	public void startStandalone() {
 		prepare();
 		synchronized (stateLock) {
-			pendingConnect = scheduler.schedule(this::connectAttempt, 0, TimeUnit.MILLISECONDS);
+			pendingConnect = scheduler.schedule(this::startConnectAttempt, 0, TimeUnit.MILLISECONDS);
 		}
 	}
 
@@ -673,6 +679,7 @@ public abstract class AbstractMessagingInstance {
 			binding.closeListeners();
 		}
 		scheduler.shutdownNow();
+		connector.shutdownNow();
 		shutdown(workers);
 		shutdown(callbacks);
 	}
@@ -765,6 +772,19 @@ public abstract class AbstractMessagingInstance {
 	}
 
 	// ------------------------------------------------------------------ connection
+
+	/**
+	 * On the scheduler: hands the attempt to the thread of the connects. An attempt takes up to
+	 * {@code connectTimeout} and then restores every subscription; on the scheduler the reply
+	 * timeouts, the expiry of waiting publishes, session leases and pings would run late by that.
+	 */
+	private void startConnectAttempt() {
+		try {
+			connector.execute(this::connectAttempt);
+		} catch (RejectedExecutionException e) {
+			// stopped
+		}
+	}
 
 	private void connectAttempt() {
 		synchronized (stateLock) {
@@ -900,7 +920,7 @@ public abstract class AbstractMessagingInstance {
 			if (!backoff.exhausted(failedInARow)) {
 				long delay = backoff.delay(attempt, ThreadLocalRandom.current().nextDouble());
 				attempt++;
-				pendingConnect = scheduler.schedule(this::connectAttempt, delay, TimeUnit.MILLISECONDS);
+				pendingConnect = scheduler.schedule(this::startConnectAttempt, delay, TimeUnit.MILLISECONDS);
 				return;
 			}
 		}
