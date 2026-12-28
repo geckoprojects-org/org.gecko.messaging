@@ -153,6 +153,27 @@ public class ChannelTypesTest extends AbstractMessagingTest {
 		}
 	}
 
+	/** Two subscriptions of one instance whose channels overlap: each receives a message once. */
+	@Test
+	void overlappingSubscriptionsOfOneInstanceEachReceiveAMessageOnce() throws Exception {
+		assumeTrue(tck.has(FEATURE_WILDCARD) && tck.has(FEATURE_QOS));
+		MessageContext wide = builder().channel(tck.channel("over", tck.multiWildcard())).extensionEntry(EXTENSION_QOS, QOS_AT_LEAST_ONCE)
+				.buildContext();
+		MessageContext narrow = builder().channel(tck.channel("over", "b")).extensionEntry(EXTENSION_QOS, QOS_AT_LEAST_ONCE)
+				.buildContext();
+		List<Message> all = collect(wide);
+		List<Message> one = collect(narrow);
+		for (int i = 0; i < 50; i++) {
+			publisher.publish(builder().content(Tck.bytes(Integer.toString(i))).buildMessage(), narrow).getValue();
+		}
+		tck.awaitSize(all, 50);
+		tck.awaitSize(one, 50);
+		// and none comes again
+		LockSupport.parkNanos(300_000_000L);
+		assertThat(all).hasSize(50);
+		assertThat(one).hasSize(50);
+	}
+
 	@Test
 	void singleLevelWildcard() throws Exception {
 		assumeTrue(tck.has(FEATURE_WILDCARD));
