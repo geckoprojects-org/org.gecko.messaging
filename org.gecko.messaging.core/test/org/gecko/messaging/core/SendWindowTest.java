@@ -79,6 +79,30 @@ class SendWindowTest {
 		assertThat(single.getFailure()).isNull();
 	}
 
+	/** It waited for room that only its own thread gives back, and with it every callback of the instance. */
+	@Test
+	void aStreamPublishInAPromiseCallbackThatWouldWaitIsRefused() throws Exception {
+		ByHandInstance byHand = start(Map.of(), 2);
+		CompletableFuture<Promise<Long>> stream = new CompletableFuture<>();
+		byHand.publish(message("first"), null).onResolve(() -> stream.complete(byHand.publish(
+				new PushStreamProvider().streamOf(IntStream.range(0, 5).mapToObj(i -> message("stream"))), null)));
+		await(() -> unconfirmed.size() == 1);
+		confirmOne();
+
+		Promise<Long> sent = stream.get(5, TimeUnit.SECONDS);
+		assertThat(sent.getFailure()).isInstanceOf(MessagingException.class).hasMessageContaining("promise callback");
+		// the callbacks of the instance go on
+		while (!unconfirmed.isEmpty()) {
+			confirmOne();
+		}
+		Promise<Void> next = byHand.publish(message("next"), null);
+		await(() -> unconfirmed.size() == 1);
+		confirmOne();
+		CompletableFuture<Void> told = new CompletableFuture<>();
+		next.onResolve(() -> told.complete(null));
+		told.get(5, TimeUnit.SECONDS);
+	}
+
 	@Test
 	void singlePublishesBeyondTheWindowWaitAndKeepTheirOrder() throws Exception {
 		ByHandInstance byHand = start(Map.of(), 1);

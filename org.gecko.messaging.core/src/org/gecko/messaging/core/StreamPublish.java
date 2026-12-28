@@ -111,6 +111,12 @@ final class StreamPublish implements PushEventConsumer<Message> {
 			fail(new MessagingException("Messaging instance " + instance.getName() + " is stopped"));
 			return ABORT;
 		}
+		if (acquired == AbstractMessagingInstance.ON_CALLBACKS) {
+			fail(new MessagingException("A stream publish of " + instance.getName() + " that has to wait (for room in the send "
+					+ "window or for the connection) cannot run in a promise callback or a connection listener of the instance: "
+					+ "that thread makes the room. Publish the stream on another thread"));
+			return ABORT;
+		}
 		outstanding.incrementAndGet();
 		Promise<Void> p = acquired == AbstractMessagingInstance.ACQUIRED ? instance.publishAcquired(message, context)
 				: instance.promises().failed(new MessagingException("Messaging instance " + instance.getName()

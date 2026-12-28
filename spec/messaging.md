@@ -549,7 +549,13 @@ of its context or with the given context.
   from one channel or broker to another, throttled end to end: with §8 the source acknowledges a
   message only once the relay has taken it.
 - **Threads.** Room in the window is made by promise callbacks, which run on a thread of their
-  own, apart from the workers: a stream delivered by the workers cannot wait for itself.
+  own, apart from the workers: a stream delivered by the workers cannot wait for itself. A
+  stream published in a promise callback or a connection listener of the instance is delivered
+  on that very thread: as long as there is room it goes out, and when it would have to wait, for
+  room or for the connection, it fails with a `MessagingException` instead of waiting for
+  ever and holding every callback of the instance with it. Such a stream is published on
+  another thread. On virtual workers nothing waits on a monitor (window, connection, buffer):
+  any number of them may wait without holding the others up.
 
 TCK: `StreamPublishTest`; load profiles `aStreamPublishedAtFullSpeedStaysWithinTheWindow` and
 `requestsWithAStreamOfResponses` (§15.6); core `SendWindowTest`;

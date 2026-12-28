@@ -123,6 +123,8 @@ public abstract class AbstractMessagingInstance {
 	 * workers, so that handlers blocking the workers never hold back what releases them.
 	 */
 	private final ThreadPoolExecutor callbacks;
+	/** The one thread of {@link #callbacks} at this time. */
+	private volatile Thread callbackThread;
 	private final SerialExecutor events;
 	protected final PromiseFactory promises;
 	private final PushStreamProvider pushStreams = new PushStreamProvider();
@@ -243,8 +245,12 @@ public abstract class AbstractMessagingInstance {
 			pool.allowCoreThreadTimeOut(true);
 			this.workers = pool;
 		}
-		this.callbacks = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
-				threads("msg-" + name + "-callbacks"));
+		ThreadFactory callbackThreads = threads("msg-" + name + "-callbacks");
+		this.callbacks = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
+			Thread t = callbackThreads.newThread(r);
+			callbackThread = t;
+			return t;
+		});
 		this.callbacks.allowCoreThreadTimeOut(true);
 		this.events = new SerialExecutor(callbacks);
 		this.promises = new PromiseFactory(callbacks, scheduler);
@@ -1300,6 +1306,8 @@ public abstract class AbstractMessagingInstance {
 	static final int STOPPED = 1;
 	/** {@link #acquireSend()}: the instance did not connect within {@code publishAwaitConnection}. */
 	static final int NOT_CONNECTED = 2;
+	/** {@link #acquireSend()}: there is no room, and the caller is the thread that would make it. */
+	static final int ON_CALLBACKS = 3;
 
 	/**
 	 * Waits for room in the send window for a message of a stream publish. Streams go last: with
@@ -1311,6 +1319,14 @@ public abstract class AbstractMessagingInstance {
 	 */
 	int acquireSend() throws InterruptedException {
 		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(publishWait.timeout());
+		if (Thread.currentThread() == callbackThread) {
+			// in a promise callback or a connection listener of this instance: room is given
+			// back and connections are announced on this very thread, waiting here never ends
+			if (isStopped()) {
+				return STOPPED;
+			}
+			return ready && !publishWait.hasWaiting() && sendWindow.tryAcquire(Room.STREAM) ? ACQUIRED : ON_CALLBACKS;
+		}
 		while (true) {
 			if (isStopped()) {
 				return STOPPED;
