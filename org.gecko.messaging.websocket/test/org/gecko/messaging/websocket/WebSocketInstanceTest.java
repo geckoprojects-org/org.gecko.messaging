@@ -168,6 +168,77 @@ class WebSocketInstanceTest {
 		}
 	}
 
+	/** A path that does not answer held every other channel of the instance for connectTimeout. */
+	@Test
+	void aChannelThatDoesNotOpenHoldsNoOtherChannel() throws Exception {
+		int proxyPort = PORT + 7;
+		List<Socket> held = new CopyOnWriteArrayList<>();
+		AtomicReference<Boolean> stall = new AtomicReference<>(false);
+		try (ServerSocket proxy = new ServerSocket(proxyPort)) {
+			Thread accept = new Thread(() -> {
+				while (!proxy.isClosed()) {
+					try {
+						Socket in = proxy.accept();
+						held.add(in);
+						if (stall.get()) {
+							continue; // accepted and never answered
+						}
+						Socket out = new Socket("localhost", PORT);
+						held.add(out);
+						pump(in, out);
+						pump(out, in);
+					} catch (IOException e) {
+						return;
+					}
+				}
+			}, "stalling-proxy");
+			accept.setDaemon(true);
+			accept.start();
+			WebSocketInstance through = instance("ws://localhost:" + proxyPort + "/m", 4000);
+			try {
+				through.startStandalone();
+				awaitConnected(through);
+				Message one = through.newBuilder().channel("open/a").content(ByteBuffer.wrap(new byte[] { 1 })).buildMessage();
+				through.publish(one, null).getValue();
+				stall.set(true);
+				Thread slow = new Thread(() -> through.publish(
+						through.newBuilder().channel("stalled").content(ByteBuffer.wrap(new byte[] { 1 })).buildMessage(), null));
+				slow.setDaemon(true);
+				slow.start();
+				Thread.sleep(300); // the open of the stalled channel is under way
+
+				long start = System.nanoTime();
+				assertThat(through.publish(one, null).getFailure()).isNull();
+				assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)).as("millis for a publish to an open channel")
+						.isLessThan(1500);
+			} finally {
+				through.stop();
+			}
+		} finally {
+			for (Socket s : held) {
+				s.close();
+			}
+		}
+	}
+
+	private static void pump(Socket from, Socket to) {
+		Thread t = new Thread(() -> {
+			try {
+				from.getInputStream().transferTo(to.getOutputStream());
+			} catch (IOException e) {
+				// closed
+			} finally {
+				try {
+					to.close();
+				} catch (IOException e) {
+					// closed
+				}
+			}
+		}, "stalling-proxy-pump");
+		t.setDaemon(true);
+		t.start();
+	}
+
 	/** The idle timeout does not see a dead line: every ping written counts as activity. */
 	@Test
 	void aHubThatAnswersNoPingIsTakenAsLost() throws Exception {
