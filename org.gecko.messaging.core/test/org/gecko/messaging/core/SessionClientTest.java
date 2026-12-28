@@ -150,6 +150,11 @@ class SessionClientTest {
 		assertThat(session.closed().isDone()).isTrue();
 		receive(0);
 		assertEnded();
+		// a stream tells its close before its error
+		long end = System.currentTimeMillis() + 5000;
+		while (failure.get() == null && System.currentTimeMillis() < end) {
+			Thread.sleep(5);
+		}
 		assertThat(failure.get()).as("not taken for a normal end").isInstanceOf(MessagingException.class);
 	}
 
