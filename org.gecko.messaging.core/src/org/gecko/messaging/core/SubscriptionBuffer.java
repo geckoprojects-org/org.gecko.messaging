@@ -155,10 +155,10 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 				// by an application that does not take its messages. What is buffered stays for
 				// the stream; a delivery waiting for room returns.
 				ended = true;
-				room.signal();
 				// a second end finds the place taken and is of no use
 				queue.offer(event);
 			}
+			room.signal();
 			return;
 		}
 		long n = bytes(event.getData());
@@ -282,12 +282,8 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 				return;
 			}
 			released = true;
-			room.signal();
-			if (q == null) {
-				return;
-			}
 			PushEvent<? extends Message> event;
-			while ((event = q.poll()) != null) {
+			while (q != null && (event = q.poll()) != null) {
 				if (event.getType() == EventType.DATA) {
 					messages--;
 					bytes -= bytes(event.getData());
@@ -295,6 +291,7 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 				}
 			}
 		}
+		room.signal();
 	}
 
 	/** A message the closed stream will not take. */
@@ -353,13 +350,13 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 		synchronized (this) {
 			messages--;
 			bytes -= bytes(message);
-			room.signal();
 			if (groupHeader != null && startsGroup(message)) {
 				groupStarts--;
 				gap = false;
 			}
 			drop = gap;
 		}
+		room.signal();
 		if (drop) {
 			dropped(message);
 			return false;

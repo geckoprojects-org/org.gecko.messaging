@@ -226,8 +226,8 @@ final class SendWindow {
 			} else {
 				streamOutstanding--;
 			}
-			changed.signal();
 		}
+		changed.signal();
 		handOverWaiting();
 		roomGiven.run();
 	}
@@ -245,8 +245,8 @@ final class SendWindow {
 			waiting.clear();
 			boundedWaiting = 0;
 			boundedBytes = 0;
-			changed.signal();
 		}
+		changed.signal();
 		for (Waiting w : all) {
 			w.result().fail(new MessagingException("Messaging instance " + name + " " + reason));
 		}
@@ -328,8 +328,7 @@ final class SendWindow {
 				if (w == null || !hasRoom(w.room())) {
 					// under the lock of enqueue: a message added after this sees handingOver=false
 					handingOver = false;
-					changed.signal();
-					return;
+					break;
 				}
 				waiting.poll();
 				forget(w);
@@ -344,6 +343,8 @@ final class SendWindow {
 			}
 			w.result().resolveWith(p);
 		}
+		// nothing waits anymore: a stream may take room again
+		changed.signal();
 	}
 
 	/** Under lock: a waiting message left the queue. */

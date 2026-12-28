@@ -25,6 +25,10 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>
  * A waiting thread looks at {@link #seen()}, then at what it waits for, and then waits with what
  * it saw: a change between the two looks is not missed.
+ * <p>
+ * {@link #signal()} is never called under a monitor the waiting threads take: a woken virtual
+ * thread owns the lock of the signal before it runs, and it gets no carrier while all of them
+ * are held by threads that wait for that monitor.
  */
 final class Signal {
 
