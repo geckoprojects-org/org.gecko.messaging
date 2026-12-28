@@ -182,7 +182,12 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		c.setConnectTimeout(timeoutMillis);
 		// the core subscribes anew what is still open; what was closed meanwhile is not on the hub
 		subscriptions.clear();
-		control = open(base, null, timeoutMillis);
+		ChannelSession c0 = open(base, null, timeoutMillis);
+		control = c0;
+		if (!c0.isOpen()) {
+			// closed by the hub between its open and here: nobody was there to be told
+			throw new MessagingException("The hub closed the session of " + getName() + " right after it opened");
+		}
 		pings = scheduler().scheduleWithFixedDelay(this::ping, keepAliveMillis, keepAliveMillis, TimeUnit.MILLISECONDS);
 		// the hub keeps no state between connections
 		return false;
@@ -235,11 +240,16 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 	}
 
 	private void ping() {
-		ChannelSession c = control;
-		if (c != null) {
-			c.ping();
+		// a periodic task that throws once never runs again
+		try {
+			ChannelSession c = control;
+			if (c != null) {
+				c.ping();
+			}
+			sessions.values().forEach(ChannelSession::ping);
+		} catch (RuntimeException e) {
+			LOG.log(Level.FINE, "WebSocket ping failed", e);
 		}
-		sessions.values().forEach(ChannelSession::ping);
 	}
 
 	private ChannelSession open(URI uri, String channel, long timeoutMillis) throws Exception {
@@ -273,6 +283,11 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			if (s == null || !s.isOpen()) {
 				s = open(channelUri(channel), channel, config.connectTimeout());
 				sessions.put(channel, s);
+				if (!s.isOpen()) {
+					// closed between its open and here, when it was in no map yet: nobody heard
+					sessions.remove(channel, s);
+					throw new MessagingException("The hub closed the session of channel " + channel + " right after it opened");
+				}
 			}
 			return s;
 		}
@@ -284,9 +299,24 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 				throw new MessagingException("A WebSocket channel is a relative path without empty, . or .. segments");
 			}
 		}
+		for (int i = 0; i < channel.length(); i++) {
+			char ch = channel.charAt(i);
+			if (ch < 0x20 || ch == 0x7f) {
+				throw new MessagingException("A WebSocket channel has no control characters");
+			}
+		}
 		String path = (base.getPath() == null ? "" : base.getPath()) + "/" + channel;
 		// the multi-argument constructor quotes what a path must not contain
-		return new URI(base.getScheme(), null, base.getHost(), base.getPort(), path, null, null);
+		URI uri = new URI(base.getScheme(), null, base.getHost(), base.getPort(), path, null, null);
+		// but not ';', which is legal in a path and starts a path parameter there: a server drops
+		// it, so that 'a;x' would be the channel 'a', and '..;' a way out of the base path
+		String channelPart = new URI(null, null, "/" + channel, null).getRawPath();
+		if (channelPart.indexOf(';') < 0) {
+			return uri;
+		}
+		String raw = uri.getRawPath();
+		String quoted = raw.substring(0, raw.length() - channelPart.length()) + channelPart.replace(";", "%3B");
+		return URI.create(base.getScheme() + "://" + uri.getRawAuthority() + quoted);
 	}
 
 	// ------------------------------------------------------------------ publish

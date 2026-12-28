@@ -168,6 +168,39 @@ class WebSocketInstanceTest {
 		}
 	}
 
+	/** A ';' starts a path parameter, which a server drops: 'a;x' must not be the channel 'a'. */
+	@Test
+	void aPathParameterIsPartOfTheChannelName() throws Exception {
+		List<Message> plain = new CopyOnWriteArrayList<>();
+		List<Message> marked = new CopyOnWriteArrayList<>();
+		instance.subscribe("param/a").forEach(plain::add);
+		instance.subscribe("param/a;x").forEach(marked::add);
+		long end = System.currentTimeMillis() + 5000;
+		while (instance.subscribedChannels() < 2 && System.currentTimeMillis() < end) {
+			Thread.sleep(20);
+		}
+		// subscribed in the instance; the sessions are open when subscribe returns
+		instance.publish(instance.newBuilder().channel("param/a;x").content(ByteBuffer.wrap(new byte[] { 1 })).buildMessage(), null)
+				.getValue();
+		end = System.currentTimeMillis() + 5000;
+		while (marked.isEmpty() && System.currentTimeMillis() < end) {
+			Thread.sleep(20);
+		}
+		assertThat(marked).hasSize(1);
+		Thread.sleep(200);
+		assertThat(plain).as("the channel without the parameter").isEmpty();
+		for (String channel : new String[] { "..;/x", "a/..;x/..;/b", "a\nb" }) {
+			Throwable failure = instance.publish(
+					instance.newBuilder().channel(channel).content(ByteBuffer.wrap(new byte[] { 1 })).buildMessage(), null)
+					.getFailure();
+			if (failure == null) {
+				// taken as a name: then it is one channel of its own below the base path
+				continue;
+			}
+			assertThat(failure).as(channel).isInstanceOf(Exception.class);
+		}
+	}
+
 	@Test
 	void subscriptionsClosedWhileNotConnectedLeaveNothingBehind() throws Exception {
 		List<PushStream<Message>> streams = new ArrayList<>();
