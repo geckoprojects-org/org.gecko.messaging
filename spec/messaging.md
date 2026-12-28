@@ -1269,7 +1269,7 @@ is publish-only and always structured (§13.9).
 | Channels | topic = channel; queue = `$share/<sharedGroup>/<channel>`; wildcards `+`, `#` |
 | QoS | 0, 1, 2 on publish and subscribe; received messages carry their QoS in `osgi.messaging.qos` and `osgi.messaging.retain=true` if retained |
 | Context mapping | content type → content type; content encoding → user property `content-encoding`; headers → user properties (values as String); correlation id → correlation data, as UTF-8 text: correlation data of a foreign client that is no UTF-8 is not returned byte for byte; reply-to → response topic; TTL → message expiry interval (s) |
-| Acknowledgement | QoS 1/2 acknowledged after the decision; reject = acknowledge and drop; re-queue (queues only) = republish with user property `requeued`, at most once |
+| Acknowledgement | QoS 1/2 acknowledged after the decision; reject = acknowledge and drop; re-queue (queues only) = republish with user property `requeued`, at most once. Topic filters of one instance may overlap (`a/#` and `a/b`): the broker sends such a message once, each of the subscriptions receives it, and it is acknowledged once, when the last of them is done with it |
 | Size limit | `maxMessageSize` on publish; the Paho maximum packet size is `maxMessageSize` plus 128 KiB for topic and properties, and is not sent for `maxMessageSize=0`; announced in `osgi.messaging.maxMessageSize` |
 | Fatal | reason codes `0x86`, `0x87`, `0x8A`, `0x8C` |
 | Checked at activation | the scheme of `uri` (`tcp`, `ssl`, `ws`, `wss`), `qos` 0 to 2, `keepAliveInterval` 0 to 65535, `sharedGroup` without `/`, `+`, `#`; a QoS extension above 2 is refused with `FeatureNotSupportedException` |
@@ -1330,7 +1330,7 @@ subscriptions may receive it twice.
 | Topics | routing key on `exchange` (default `amq.topic`); each subscription an exclusive, auto-delete, server-named queue bound with the channel; wildcards `*`, `#`, separator `.` |
 | Channel extension | channel = exchange (type `topic`), extension = routing key |
 | Queues | named queue on the default exchange; competing consumers; no extension |
-| QoS | 0 (no confirm, auto-ack on receive) and 1 (publisher confirm, manual ack); 2 refused with `FeatureNotSupportedException`; configuring `qos` other than 0/1 fails activation |
+| QoS | 0 (no confirm, auto-ack on receive) and 1 (publisher confirm, manual ack); 2 refused with `FeatureNotSupportedException`; configuring `qos` other than 0/1 fails activation. A subscription at QoS 0 whose buffer blocks when full (`queuePolicy` `BLOCK`, the default) is acknowledged as well, when the stream takes the message: only so the `prefetch` holds and the broker waits for a subscriber that stands still, instead of the client, where it would end up holding the thread that reads the connection. On a queue, what such a subscriber had not taken when its connection is lost goes to another receiver |
 | Context mapping | content type, content encoding, correlation id, reply-to → basic properties; headers → `headers` (received values of other field types — timestamp, table, array, byte[] — become Strings); TTL → `expiration`; `durable` → delivery mode 2 |
 | Acknowledgement | `basicAck`/`basicNack`; re-queue unless `redelivered` |
 | Retain | not supported |

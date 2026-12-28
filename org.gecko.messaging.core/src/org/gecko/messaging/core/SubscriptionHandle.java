@@ -143,6 +143,19 @@ public final class SubscriptionHandle {
 				|| context.isManualAcknowledge();
 	}
 
+	/**
+	 * Returns whether {@link #deliver} waits for room when the buffer of the subscription is full
+	 * (queue policy {@code BLOCK}). A protocol with a receive window per subscription then lets
+	 * the broker wait instead, for every quality of service: the thread that delivers is the
+	 * one of the protocol, and others depend on it.
+	 *
+	 * @return {@code true} if a delivery can wait
+	 */
+	public boolean blocksWhenFull() {
+		SubscriptionBuffer buffer = sink().buffer();
+		return buffer != null && buffer.blocksWhenFull();
+	}
+
 	/** @return whether this subscription is internal (reply-to, whiteboard) */
 	public boolean isInternal() {
 		return internal;

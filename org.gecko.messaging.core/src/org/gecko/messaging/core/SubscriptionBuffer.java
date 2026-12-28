@@ -307,6 +307,11 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 		return policy == Policy.DISCARD_OLDEST;
 	}
 
+	/** @return {@code true} if a delivery into the full buffer waits for room */
+	boolean blocksWhenFull() {
+		return policy == Policy.BLOCK;
+	}
+
 	/** @return the messages in the buffer, not yet taken by the stream */
 	synchronized int buffered() {
 		return Math.max(0, messages);

@@ -563,7 +563,11 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 	protected void doSubscribe(SubscriptionHandle handle) throws Exception {
 		MessageContext context = handle.context();
 		int qos = qos(context);
-		boolean manual = qos != QOS_AT_MOST_ONCE || handle.needsAcknowledger();
+		// at most once with a buffer that blocks is acknowledged as well, when the subscription
+		// takes the message: without it the prefetch does not hold, the broker goes on sending
+		// to a subscriber that stands still, and what piles up in the client ends up holding the
+		// thread that reads the connection, with every confirm and every other subscription
+		boolean manual = qos != QOS_AT_MOST_ONCE || handle.needsAcknowledger() || handle.blocksWhenFull();
 		boolean queue = isQueue(context);
 		String extension = handle.channelExtension();
 		Channel ch = channel(connection());
