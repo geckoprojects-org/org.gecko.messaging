@@ -19,12 +19,15 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.concurrent.TimeoutException;
 
 import org.gecko.messaging.api.Message;
 import org.gecko.messaging.api.MessageContext;
 import org.gecko.messaging.api.MessagingException;
+import org.gecko.messaging.api.runtime.ConnectionState;
 import org.gecko.messaging.api.runtime.MessageServiceRuntime;
 import org.junit.jupiter.api.Test;
+import org.osgi.util.promise.Promise;
 
 /**
  * Quality of service, time-to-live and retained messages (MSG140, MSG150, MSG230).
@@ -38,6 +41,42 @@ public class DeliveryOptionsTest extends AbstractMessagingTest {
 		List<Message> received = collect(builder().channel(channel).extensionEntry(EXTENSION_QOS, QOS_AT_LEAST_ONCE).buildContext());
 		MessageContext ctx = builder().channel(channel).extensionEntry(EXTENSION_QOS, QOS_AT_LEAST_ONCE).buildContext();
 		publisher.publish(builder().content(Tck.bytes("forward")).buildMessage(), ctx).getValue();
+		tck.awaitSize(received, 1);
+	}
+
+	/**
+	 * A publish the protocol refuses fails alone: the confirmation of the next one is its own.
+	 */
+	@Test
+	void aPublishTheProtocolRefusesLeavesTheNextOneAlone() throws Exception {
+		assumeTrue(tck.has(FEATURE_QOS) && tck.has(FEATURE_CONTENT_TYPE));
+		String channel = tck.channel("refused");
+		List<Message> received = collect(builder().channel(channel).extensionEntry(EXTENSION_QOS, QOS_AT_LEAST_ONCE).buildContext());
+		// longer than a short string of AMQP; a protocol that takes it delivers it
+		Promise<Void> odd = publisher.publish(builder().content(Tck.bytes("odd")).buildMessage(), builder().channel(channel)
+				.contentType("application/x-" + "long".repeat(80)).extensionEntry(EXTENSION_QOS, QOS_AT_LEAST_ONCE).buildContext());
+		boolean refused = odd.getFailure() != null;
+		Promise<Void> next = publisher.publish(builder().content(Tck.bytes("next")).buildMessage(),
+				builder().channel(channel).extensionEntry(EXTENSION_QOS, QOS_AT_LEAST_ONCE).buildContext());
+		assertThat(next.timeout(tck.timeout()).getFailure()).as("the publish after the refused one").isNull();
+		tck.awaitSize(received, refused ? 1 : 2);
+		tck.await("connected", () -> tck.service(MessageServiceRuntime.class).getConnectionState() == ConnectionState.CONNECTED);
+	}
+
+	/** A message for a queue that does not exist reaches nobody: its publish is not a success. */
+	@Test
+	void aConfirmedPublishToAQueueThatDoesNotExistFails() throws Exception {
+		assumeTrue(tck.has(FEATURE_POINT_TO_POINT) && tck.has(FEATURE_QOS));
+		MessageContext missing = builder().channel(tck.channel("nowhere")).extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE)
+				.extensionEntry(EXTENSION_AUTO_CREATE, false).extensionEntry(EXTENSION_QOS, QOS_AT_LEAST_ONCE).buildContext();
+		Throwable failure = publisher.publish(builder().content(Tck.bytes("lost")).buildMessage(), missing).timeout(tck.timeout())
+				.getFailure();
+		// a protocol that creates every channel on use refuses the context instead (MSG180)
+		assertThat(failure).as("the publish to a queue that does not exist").isNotNull().isNotInstanceOf(TimeoutException.class);
+		// and the instance takes the next message
+		String channel = tck.channel("after-nowhere");
+		List<Message> received = collect(channel);
+		publisher.publish(text(channel, "next")).getValue();
 		tck.awaitSize(received, 1);
 	}
 

@@ -46,6 +46,7 @@ final class Sibling implements AutoCloseable {
 	private final BundleContext context;
 	private final String name;
 	private final Configuration configuration;
+	private boolean closed;
 	private final ServiceTracker<MessageServiceRuntime, MessageServiceRuntime> runtime;
 
 	/**
@@ -147,6 +148,10 @@ final class Sibling implements AutoCloseable {
 
 	@Override
 	public void close() throws Exception {
+		if (closed) {
+			return;
+		}
+		closed = true;
 		runtime.close();
 		configuration.delete();
 	}

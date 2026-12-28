@@ -625,6 +625,7 @@ public abstract class AbstractMessagingInstance {
 			}
 		}
 		OsgiBinding binding = osgi;
+		leaveQueues();
 		setState(ConnectionState.CLOSED, false, false, null);
 		publishWait.failAll("is stopped");
 		sendWindow.failAll("is stopped");
@@ -653,6 +654,33 @@ public abstract class AbstractMessagingInstance {
 		scheduler.shutdownNow();
 		shutdown(workers);
 		shutdown(callbacks);
+	}
+
+	/**
+	 * Ends the queue subscriptions while the connection still stands: what they hold and the
+	 * application never saw goes back to the queues, which a protocol can only do connected.
+	 * Waits, bounded, for the copies a protocol publishes for that.
+	 */
+	private void leaveQueues() {
+		if (state != ConnectionState.CONNECTED) {
+			return;
+		}
+		for (SubscriptionHandle h : new ArrayList<>(subscriptions)) {
+			if (h.isQueue()) {
+				closeSubscription(h, null);
+			}
+		}
+		long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.min(config.connectTimeout(), LEAVE_QUEUES_MILLIS));
+		synchronized (givenBack) {
+			try {
+				long left;
+				while (givenBack[0] > 0 && (left = end - System.nanoTime()) > 0) {
+					givenBack.wait(Math.max(1, TimeUnit.NANOSECONDS.toMillis(left)));
+				}
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		}
 	}
 
 	private static void shutdown(ExecutorService executor) {
@@ -1121,6 +1149,11 @@ public abstract class AbstractMessagingInstance {
 		}
 	}
 
+	/** The copies of {@link #publishAgain} not yet confirmed; guarded by itself. */
+	private final int[] givenBack = new int[1];
+	/** How long a stop waits at most for what goes back to the queues. */
+	private static final long LEAVE_QUEUES_MILLIS = 2000;
+
 	/** The context of a message that goes out as it was received: it is encoded already. */
 	private static final class AsReceived extends SimpleMessageContext {
 
@@ -1144,11 +1177,21 @@ public abstract class AbstractMessagingInstance {
 		if (state != ConnectionState.CONNECTED) {
 			return promises.failed(new MessagingException("Messaging instance " + config.name() + " is not connected (" + state + ")"));
 		}
-		try {
-			return handOver(new AsReceived(received), ByteBuffer.wrap(payload), Room.NONE, null);
-		} catch (RuntimeException e) {
-			return promises.failed(e);
+		Promise<Void> copy;
+		synchronized (givenBack) {
+			givenBack[0]++;
 		}
+		try {
+			copy = handOver(new AsReceived(received), ByteBuffer.wrap(payload), Room.NONE, null);
+		} catch (RuntimeException e) {
+			copy = promises.failed(e);
+		}
+		return copy.onResolve(() -> {
+			synchronized (givenBack) {
+				givenBack[0]--;
+				givenBack.notifyAll();
+			}
+		});
 	}
 
 	/**

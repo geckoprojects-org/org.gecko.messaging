@@ -63,7 +63,24 @@ public class ChannelTypesTest extends AbstractMessagingTest {
 	 */
 	@Test
 	void noQueueMessageIsLostWhenOneOfTwoReceiversLeaves() throws Exception {
-		oneOfTwoReceiversLeaves(false);
+		oneOfTwoReceiversLeaves(Leaving.RECEIVER);
+	}
+
+	/**
+	 * As above, the receiver leaving because its instance stops with messages in its buffer.
+	 */
+	@Test
+	void noQueueMessageIsLostWhenTheInstanceOfAReceiverStops() throws Exception {
+		oneOfTwoReceiversLeaves(Leaving.INSTANCE);
+	}
+
+	private enum Leaving {
+		/** The stream of a receiver is closed. */
+		RECEIVER,
+		/** The stream of a slow receiver is closed, on the instance that publishes. */
+		SENDER,
+		/** The instance of a slow receiver stops. */
+		INSTANCE
 	}
 
 	/**
@@ -72,10 +89,12 @@ public class ChannelTypesTest extends AbstractMessagingTest {
 	 */
 	@Test
 	void noQueueMessageIsLostWhenTheReceiverThatLeavesAlsoSends() throws Exception {
-		oneOfTwoReceiversLeaves(true);
+		oneOfTwoReceiversLeaves(Leaving.SENDER);
 	}
 
-	private void oneOfTwoReceiversLeaves(boolean senderLeaves) throws Exception {
+	private void oneOfTwoReceiversLeaves(Leaving how) throws Exception {
+		boolean senderLeaves = how == Leaving.SENDER;
+		boolean slow = how != Leaving.RECEIVER;
 		assumeTrue(tck.has(FEATURE_POINT_TO_POINT));
 		try (Sibling other = new Sibling(tck, "other", Map.of())) {
 			other.awaitConnected();
@@ -95,7 +114,7 @@ public class ChannelTypesTest extends AbstractMessagingTest {
 					.buildContext();
 			PushStream<Message> leaving = track(leaves.subscribe(manual));
 			leaving.forEach(m -> {
-				if (senderLeaves) {
+				if (slow) {
 					// slow: what the broker sent it is still in its buffer when it leaves
 					LockSupport.parkNanos(2_000_000);
 				}
@@ -111,7 +130,11 @@ public class ChannelTypesTest extends AbstractMessagingTest {
 					if (i >= n / 4 && !left) {
 						// with a whole burst on its way
 						left = true;
-						leaving.close();
+						if (how == Leaving.INSTANCE) {
+							other.close();
+						} else {
+							leaving.close();
+						}
 					}
 					// in bursts: single publishes are not held back by a send window
 					for (Promise<Void> p : sent) {
