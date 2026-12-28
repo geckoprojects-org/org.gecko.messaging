@@ -386,22 +386,7 @@ public final class MqttInstance extends AbstractMessagingInstance {
 				unclaimed(c, topic, message);
 				return;
 			}
-			group.dispatch(context(topic, message), message.getPayload(), new SubscriptionGroup.Broker() {
-				@Override
-				public void complete() {
-					MqttInstance.this.complete(c, message);
-				}
-
-				@Override
-				public void requeue() {
-					MqttInstance.this.requeue(c, topic, message);
-				}
-
-				@Override
-				public void handBack() {
-					MqttInstance.this.handBack(c, topic, message);
-				}
-			});
+			group.dispatch(context(topic, message), message.getPayload(), new Received(c, topic, message));
 		};
 		try {
 			MqttSubscription subscription = new MqttSubscription(filter, qos);
@@ -486,11 +471,12 @@ public final class MqttInstance extends AbstractMessagingInstance {
 	/** A message no listener of a subscription took. */
 	private void unclaimed(MqttAsyncClient c, String topic, MqttMessage message) {
 		if (left(topic)) {
-			handBack(c, topic, message);
-		} else if (resumed(c, topic, message)) {
-			return;
+			Received received = new Received(c, topic, message);
+			received.handBack();
+			received.complete();
+		} else if (!resumed(c, topic, message)) {
+			complete(c, message);
 		}
-		complete(c, message);
 	}
 
 	/**
@@ -520,22 +506,7 @@ public final class MqttInstance extends AbstractMessagingInstance {
 		if (group == null) {
 			return false;
 		}
-		group.dispatch(context(topic, message), message.getPayload(), new SubscriptionGroup.Broker() {
-			@Override
-			public void complete() {
-				MqttInstance.this.complete(c, message);
-			}
-
-			@Override
-			public void requeue() {
-				MqttInstance.this.requeue(c, topic, message);
-			}
-
-			@Override
-			public void handBack() {
-				MqttInstance.this.handBack(c, topic, message);
-			}
-		});
+		group.dispatch(context(topic, message), message.getPayload(), new Received(c, topic, message));
 		return true;
 	}
 
@@ -556,41 +527,89 @@ public final class MqttInstance extends AbstractMessagingInstance {
 
 	/**
 	 * Publishes a rejected message again, marked as re-queued; the broker picks the receiver anew.
-	 * A message re-queued before is dropped.
+	 *
+	 * @return the promise of the copy, {@code null} if the message was re-queued before and is dropped
 	 */
-	private void requeue(MqttAsyncClient c, String topic, MqttMessage message) {
-		try {
-			MqttProperties props = message.getProperties();
-			List<UserProperty> user = props.getUserProperties() == null ? new ArrayList<>()
-					: new ArrayList<>(props.getUserProperties());
-			if (user.stream().anyMatch(u -> REQUEUED_PROPERTY.equals(u.getKey()))) {
-				LOG.fine(() -> "Dropping a rejected message on " + topic + ": it was re-queued before");
-				return;
-			}
-			user.add(new UserProperty(REQUEUED_PROPERTY, "1"));
-			props.setUserProperties(user);
-			// subscription identifiers belong to the received PUBLISH; a client must not send them
-			props.setSubscriptionIdentifiers(new ArrayList<>());
-			c.publish(topic, new MqttMessage(message.getPayload(), message.getQos(), false, props));
-		} catch (MqttException | RuntimeException e) {
-			LOG.log(Level.WARNING, "MQTT re-queue of a rejected message on " + topic + " failed", e);
+	private Promise<Void> requeue(String topic, MqttMessage message) {
+		if (requeued(message)) {
+			LOG.fine(() -> "Dropping a rejected message on " + topic + ": it was re-queued before");
+			return null;
 		}
+		return publishAgain(again(topic, message, true), message.getPayload());
 	}
 
 	/**
 	 * Publishes a queue message no subscription of this instance saw again, as it came: with its
 	 * mark if it was re-queued before, and without a new one.
 	 */
-	private void handBack(MqttAsyncClient c, String topic, MqttMessage message) {
-		try {
-			MqttProperties props = message.getProperties();
-			// subscription identifiers belong to the received PUBLISH; a client must not send them
-			props.setSubscriptionIdentifiers(new ArrayList<>());
-			c.publish(topic, new MqttMessage(message.getPayload(), message.getQos(), false, props));
-		} catch (MqttException | RuntimeException e) {
-			LOG.log(Level.WARNING, "MQTT could not hand a message on " + topic + " back to its queue", e);
-		}
+	private Promise<Void> handBack(String topic, MqttMessage message) {
+		return publishAgain(again(topic, message, requeued(message)), message.getPayload());
 	}
+
+	private static boolean requeued(MqttMessage message) {
+		List<UserProperty> user = message.getProperties() == null ? null : message.getProperties().getUserProperties();
+		return user != null && user.stream().anyMatch(u -> REQUEUED_PROPERTY.equals(u.getKey()));
+	}
+
+	/** The context of a received message for publishing it again. */
+	private static SimpleMessageContext again(String topic, MqttMessage message, boolean mark) {
+		SimpleMessageContextBuilder b = builder(topic, message).extensionEntry(EXTENSION_RETAIN, null);
+		Long expiry = message.getProperties() == null ? null : message.getProperties().getMessageExpiryInterval();
+		if (expiry != null) {
+			b.extensionEntry(EXTENSION_TIME_TO_LIVE, expiry * 1000);
+		}
+		if (mark) {
+			b.header(REQUEUED_PROPERTY, "1");
+		}
+		return b.buildSimple();
+	}
+
+	/**
+	 * A received message on its way through the subscriptions. One that goes back to its queue is
+	 * published again through the send window of the instance, as every message is, and completed
+	 * at the broker once that copy is confirmed: if the copy fails, the original stays unsettled
+	 * and the broker sends it again after the next connect.
+	 */
+	private final class Received implements SubscriptionGroup.Broker {
+
+		private final MqttAsyncClient c;
+		private final String topic;
+		private final MqttMessage message;
+		/** The copy on its way back to the queue, {@code null} if there is none; guarded by this. */
+		private Promise<Void> again;
+
+		Received(MqttAsyncClient c, String topic, MqttMessage message) {
+			this.c = c;
+			this.topic = topic;
+			this.message = message;
+		}
+
+		@Override
+		public void complete() {
+			Promise<Void> copy;
+			synchronized (this) {
+				copy = again;
+			}
+			if (copy == null) {
+				MqttInstance.this.complete(c, message);
+				return;
+			}
+			copy.onSuccess(done -> MqttInstance.this.complete(c, message)).onFailure(e -> LOG.log(Level.WARNING,
+					"MQTT could not give a message on " + topic + " back to its queue; the broker sends it again after the next connect", e));
+		}
+
+		@Override
+		public synchronized void requeue() {
+			again = MqttInstance.this.requeue(topic, message);
+		}
+
+		@Override
+		public synchronized void handBack() {
+			again = MqttInstance.this.handBack(topic, message);
+		}
+
+	}
+
 
 	private void complete(MqttAsyncClient c, MqttMessage message) {
 		if (message.getQos() == 0) {
@@ -604,6 +623,10 @@ public final class MqttInstance extends AbstractMessagingInstance {
 	}
 
 	private static SimpleMessageContext context(String topic, MqttMessage message) {
+		return builder(topic, message).buildSimple();
+	}
+
+	private static SimpleMessageContextBuilder builder(String topic, MqttMessage message) {
 		SimpleMessageContextBuilder b = new SimpleMessageContextBuilder().channel(topic);
 		MqttProperties p = message.getProperties();
 		if (p != null) {
@@ -629,7 +652,7 @@ public final class MqttInstance extends AbstractMessagingInstance {
 		if (message.isRetained()) {
 			b.extensionEntry(EXTENSION_RETAIN, Boolean.TRUE);
 		}
-		return b.buildSimple();
+		return b;
 	}
 
 	private final class Callback implements MqttCallback {

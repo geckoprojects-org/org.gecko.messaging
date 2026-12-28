@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.TimeoutException;
 
 import org.gecko.messaging.api.FeatureNotSupportedException;
@@ -62,13 +63,29 @@ public class ChannelTypesTest extends AbstractMessagingTest {
 	 */
 	@Test
 	void noQueueMessageIsLostWhenOneOfTwoReceiversLeaves() throws Exception {
+		oneOfTwoReceiversLeaves(false);
+	}
+
+	/**
+	 * As above, the leaving receiver being the instance that publishes at the same time: what it
+	 * hands back shares the way out with what it sends.
+	 */
+	@Test
+	void noQueueMessageIsLostWhenTheReceiverThatLeavesAlsoSends() throws Exception {
+		oneOfTwoReceiversLeaves(true);
+	}
+
+	private void oneOfTwoReceiversLeaves(boolean senderLeaves) throws Exception {
 		assumeTrue(tck.has(FEATURE_POINT_TO_POINT));
-		try (Sibling leaver = new Sibling(tck, "leaver", Map.of())) {
-			leaver.awaitConnected();
+		try (Sibling other = new Sibling(tck, "other", Map.of())) {
+			other.awaitConnected();
+			MessageSubscription stays = senderLeaves ? other.service(MessageSubscription.class) : subscription;
+			MessageSubscription leaves = senderLeaves ? subscription : other.service(MessageSubscription.class);
+			int burst = senderLeaves ? 100 : 50;
 			MessageContext queue = builder().channel(tck.channel("leaving")).extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE)
 					.extensionEntry(EXTENSION_AUTO_CREATE, tck.has(FEATURE_AUTO_CREATE) ? Boolean.TRUE : null).buildContext();
 			Set<String> received = ConcurrentHashMap.newKeySet();
-			PushStream<Message> staying = track(subscription.subscribe(queue));
+			PushStream<Message> staying = track(stays.subscribe(queue));
 			staying.forEach(m -> received.add(Tck.text(m)));
 			// with automatic acknowledgement a message is settled when the stream takes it, also
 			// one a closing stream then drops; here the receiver settles what it has processed
@@ -76,19 +93,26 @@ public class ChannelTypesTest extends AbstractMessagingTest {
 					.extensionEntry(EXTENSION_AUTO_CREATE, tck.has(FEATURE_AUTO_CREATE) ? Boolean.TRUE : null)
 					.adapt(AcknowledgeMessageContextBuilder.class).manualAcknowledge().requeueOnReject(true).messageContextBuilder()
 					.buildContext();
-			PushStream<Message> leaving = track(leaver.service(MessageSubscription.class).subscribe(manual));
+			PushStream<Message> leaving = track(leaves.subscribe(manual));
 			leaving.forEach(m -> {
+				if (senderLeaves) {
+					// slow: what the broker sent it is still in its buffer when it leaves
+					LockSupport.parkNanos(2_000_000);
+				}
 				received.add(Tck.text(m));
 				((AcknowledgeMessageContext) m.getContext()).getAcknowledgeHandler().acknowledge();
 			});
 			int n = 2000;
+			boolean left = false;
 			List<Promise<Void>> sent = new ArrayList<>();
 			for (int i = 0; i < n; i++) {
 				sent.add(publisher.publish(builder().content(Tck.bytes(Integer.toString(i))).buildMessage(), queue));
-				if (i == n / 4) {
-					leaving.close();
-				}
-				if (sent.size() == 50 || i == n - 1) {
+				if (sent.size() == burst || i == n - 1) {
+					if (i >= n / 4 && !left) {
+						// with a whole burst on its way
+						left = true;
+						leaving.close();
+					}
 					// in bursts: single publishes are not held back by a send window
 					for (Promise<Void> p : sent) {
 						assertThat(p.getFailure()).isNull();

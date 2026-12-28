@@ -1107,8 +1107,41 @@ public abstract class AbstractMessagingInstance {
 	 */
 	Promise<Void> send(SimpleMessageContext context, ByteBuffer payload) {
 		try {
+			if (context instanceof AsReceived) {
+				return publishOnWire(context, payload);
+			}
 			return cloudEvents.publish(context, payload, wire);
 		} catch (Exception e) {
+			return promises.failed(e);
+		}
+	}
+
+	/** The context of a message that goes out as it was received: it is encoded already. */
+	private static final class AsReceived extends SimpleMessageContext {
+
+		AsReceived(SimpleMessageContext received) {
+			super(received, null);
+		}
+
+	}
+
+	/**
+	 * Publishes a received message again as it came, for a protocol that gives a message back to
+	 * a queue by publishing it. The message takes room in the send window like every single
+	 * publish and waits for it if need be, so that it neither exceeds what the broker accepts
+	 * nor takes the room of a message the application sends. It does not wait for a connection.
+	 *
+	 * @param received the context as received, with what the protocol changes for the copy
+	 * @param payload the payload as received
+	 * @return the promise of the copy
+	 */
+	protected final Promise<Void> publishAgain(SimpleMessageContext received, byte[] payload) {
+		if (state != ConnectionState.CONNECTED) {
+			return promises.failed(new MessagingException("Messaging instance " + config.name() + " is not connected (" + state + ")"));
+		}
+		try {
+			return handOver(new AsReceived(received), ByteBuffer.wrap(payload), Room.NONE, null);
+		} catch (RuntimeException e) {
 			return promises.failed(e);
 		}
 	}
