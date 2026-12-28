@@ -67,6 +67,9 @@ final class ReplyToSupport implements ReplyToPublisher {
 
 		void fail(Throwable t);
 
+		/** @return {@code true} if the responses come over the shared reply subscription */
+		boolean shared();
+
 	}
 
 	private final AbstractMessagingInstance instance;
@@ -116,6 +119,11 @@ final class ReplyToSupport implements ReplyToPublisher {
 					if (settled.compareAndSet(false, true)) {
 						deferred.fail(t);
 					}
+				}
+
+				@Override
+				public boolean shared() {
+					return r.shared;
 				}
 			};
 			SubscriptionHandle own = register(r, p);
@@ -196,6 +204,11 @@ final class ReplyToSupport implements ReplyToPublisher {
 			this.r = r;
 			this.buffer = buffer;
 			this.consumer = consumer;
+		}
+
+		@Override
+		public boolean shared() {
+			return r.shared;
 		}
 
 		void open() throws Exception {
@@ -502,8 +515,10 @@ final class ReplyToSupport implements ReplyToPublisher {
 				}
 				return;
 			}
+			// only what waits on this subscription: an exchange with a reply channel of its own
+			// has its own, which still stands
 			for (Map.Entry<String, Pending> e : pending.entrySet()) {
-				if (pending.remove(e.getKey(), e.getValue())) {
+				if (e.getValue().shared() && pending.remove(e.getKey(), e.getValue())) {
 					e.getValue().fail(failure);
 				}
 			}
