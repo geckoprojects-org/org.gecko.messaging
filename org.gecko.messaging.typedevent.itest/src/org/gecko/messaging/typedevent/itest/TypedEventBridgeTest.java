@@ -432,6 +432,34 @@ public class TypedEventBridgeTest {
 				"invalid JSON data");
 	}
 
+	/** What a route takes from the attributes of the CloudEvent is checked as its data is. */
+	@Test
+	void attributesAreCheckedAsTheDataIs() throws Exception {
+		String topic = topic("attr");
+		String channel = channel("attr");
+		Map<String, Object> settings = installationRoute(topic, channel);
+		settings.put(FIELDS, "installation, step");
+		settings.put(FIELDS_TYPES, "step:long");
+		settings.put(CLOUDEVENT_ATTRIBUTES, "subject->step");
+		settings.put(MAX_SIZE, 200);
+		TypedEventRoute r = route(INBOUND_PID, "bridge", settings);
+		List<Map<String, Object>> untyped = untyped(topic);
+		// a text into the field that must be a number, by way of the attribute
+		publisher.publish(b -> b.channel(channel).contentType("application/json")
+				.content(ByteBuffer.wrap("{\"installation\":\"x\",\"step\":2}".getBytes(UTF_8))).adapt(CloudEventMessageContextBuilder.class)
+				.id("remote~1").type("org.gecko.itest.installation").source("remote-node").subject("two").messageContextBuilder()
+				.buildMessage()).getValue();
+		// an id larger than the event may be
+		remote(channel, "org.gecko.itest.installation", "remote~" + "9".repeat(300), "{\"installation\":\"x\"}");
+		remote(channel, "org.gecko.itest.installation", "remote~3", "{\"installation\":\"ok\"}");
+		await("the valid one delivered", () -> untyped.size() == 1);
+		quietPeriod();
+		assertThat(untyped).hasSize(1);
+		assertThat(untyped.get(0)).containsEntry("installation", "ok");
+		await("drops counted", () -> dropped(r).values().stream().mapToLong(Long::longValue).sum() == 2);
+		assertThat(dropped(r)).containsKeys("field of wrong type", "too large");
+	}
+
 	@Test
 	void strictRefusesFieldsOutsideTheAllowList() throws Exception {
 		String topic = topic("strict");

@@ -108,7 +108,8 @@ public final class InboundRoute implements TypedEventRoute {
 			return;
 		}
 		ByteBuffer payload = message.payload();
-		if (payload.remaining() > settings.maxSize) {
+		long size = payload.remaining();
+		if (size > settings.maxSize) {
 			drops.drop("too large");
 			return;
 		}
@@ -137,22 +138,34 @@ public final class InboundRoute implements TypedEventRoute {
 			drops.drop("required field missing");
 			return;
 		}
+		// what comes from the attributes is remote input as the data is: it counts against the
+		// size, and a field it sets is checked for its type like one of the data
+		size += length(event.getId());
+		for (Map.Entry<String, String> e : settings.attributes.entrySet()) {
+			Object v = attribute(event, e.getKey());
+			if (v != null) {
+				size += length(v);
+				allowed.put(e.getValue(), v);
+			}
+		}
+		if (size > settings.maxSize) {
+			drops.drop("too large");
+			return;
+		}
 		if (settings.fields.mistyped(allowed) != null) {
 			drops.drop("field of wrong type");
 			return;
 		}
-		settings.attributes.forEach((attribute, field) -> {
-			Object v = attribute(event, attribute);
-			if (v != null) {
-				allowed.put(field, v);
-			}
-		});
 		allowed.put(IMPORTED_ID_FIELD, event.getId());
 		if (event.getExtensions() != null && event.getExtensions().containsKey(RELAYED_ATTRIBUTE)) {
 			allowed.put(RELAYED_FIELD, Boolean.TRUE);
 		}
 		publisher.deliverUntyped(allowed);
 		forwarded.incrementAndGet();
+	}
+
+	private static long length(Object value) {
+		return value == null ? 0 : value.toString().length();
 	}
 
 	private static Object attribute(CloudEvent event, String name) {

@@ -1425,9 +1425,9 @@ framework is configuration.
 | `fields` | yes | allow-list: fields that pass, dotted paths for nested maps (`meta.owner`); a route without it is not active |
 | `fields.required` | no | fields that must be present (non-null); must be in the allow-list |
 | `fields.types` | no | `field:type` with `string`, `long`, `double`, `number`, `boolean`, `map`, `list`, checked on receipt |
-| `cloudevent.attributes` | no (in) | `attribute->field`: CloudEvent attributes (`id`, `source`, `type`, `subject`, `time`, `dataschema`, `specversion`, extensions) put into the event; none without it |
+| `cloudevent.attributes` | no (in) | `attribute->field`: CloudEvent attributes (`id`, `source`, `type`, `subject`, `time`, `dataschema`, `specversion`, extensions) put into the event; none without it. They are remote input as the data is: a field set this way is checked against `fields.types`, and the attributes taken, with the id, count against `maxSize` |
 | `strict` | no (in) | `true`: an event with fields outside the allow-list is dropped instead of filtered |
-| `maxSize` | no | largest JSON data in bytes, both directions; default 65536, MUST be positive |
+| `maxSize` | no | largest JSON data in bytes, both directions, inbound together with the id and the attributes taken; default 65536, MUST be positive |
 | `node.id` | no (out) | CloudEvent `source`; default the framework UUID |
 | `qos` | no (out) | `osgi.messaging.qos` of the published messages |
 | `event.filter` | no (out) | additional filter over the event data, combined with the loop filter |
