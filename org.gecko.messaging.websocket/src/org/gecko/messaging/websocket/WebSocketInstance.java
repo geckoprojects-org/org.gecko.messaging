@@ -31,7 +31,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -514,16 +513,25 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		volatile long lastHeard = System.nanoTime();
 		/**
 		 * Messages received and not yet taken by every subscription: the next frame is read only
-		 * while fewer than {@link #window} are, so that a slow subscriber holds the messages back
-		 * at the hub instead of blocking a Jetty thread.
+		 * while fewer than {@link #window} are and the buffer of every subscription has room for
+		 * the largest message, so that a slow subscriber holds the messages back at the hub
+		 * instead of blocking a Jetty thread. Under {@link #flow}.
 		 */
-		private final AtomicInteger inFlight = new AtomicInteger();
+		private int inFlight;
+		/** Under {@link #flow}: no frame was asked for, the next message completed looks again. */
+		private boolean paused;
+		private final Object flow = new Object();
 		private final SubscriptionGroup.Broker taken = new SubscriptionGroup.Broker() {
 			@Override
 			public void complete() {
-				if (inFlight.getAndDecrement() == window) {
-					demand(); // was paused at the window
+				synchronized (flow) {
+					inFlight--;
+					if (!paused || !room()) {
+						return;
+					}
+					paused = false;
 				}
+				demand();
 			}
 
 			@Override
@@ -603,11 +611,26 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 				demand();
 				return;
 			}
-			int n = inFlight.incrementAndGet();
-			dispatch(channel, bytes, taken);
-			if (n < window) {
-				demand();
+			synchronized (flow) {
+				inFlight++;
 			}
+			dispatch(channel, bytes, taken);
+			synchronized (flow) {
+				if (!room()) {
+					paused = true;
+					return;
+				}
+			}
+			demand();
+		}
+
+		/** Under {@link #flow}. With nothing in flight there is room: who paused is woken by the last message at the latest. */
+		private boolean room() {
+			if (inFlight == 0) {
+				return true;
+			}
+			SubscriptionGroup group = subscriptions.get(channel);
+			return inFlight < window && (group == null || group.hasRoom(maxMessageSize));
 		}
 
 		@Override

@@ -240,6 +240,14 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 		}
 	}
 
+	/**
+	 * @param n the size of a message
+	 * @return {@code false} if offering a message of that size now would wait for room
+	 */
+	synchronized boolean hasRoom(long n) {
+		return policy != Policy.BLOCK || released || ended || fits(n);
+	}
+
 	/** A message larger than the byte limit is taken into an empty buffer, alone. */
 	private boolean fits(long n) {
 		return messages == 0 || messages < size && bytes + n <= maxBytes;

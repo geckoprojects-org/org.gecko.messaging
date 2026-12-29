@@ -16,6 +16,7 @@ package org.gecko.messaging.websocket;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.gecko.messaging.api.MessagingConstants.EXTENSION_BUFFER_SIZE;
 import static org.gecko.messaging.api.MessagingConstants.MESSAGING_NAME_PROPERTY;
 
 import java.io.BufferedReader;
@@ -55,6 +56,7 @@ import org.gecko.messaging.websocket.hub.WebSocketHub;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.osgi.util.promise.Promise;
 import org.osgi.util.pushstream.PushStream;
 
 /** Bounds of the WebSocket instance against a hub in the test. */
@@ -539,6 +541,61 @@ class WebSocketInstanceTest {
 			stalled.countDown();
 			sender.stop();
 		}
+	}
+
+	/** More stalled subscriptions with a small buffer than the client has threads: the others go on. */
+	@Test
+	void stalledSubscriptionsWithASmallBufferHoldNoThreadOfTheClient() throws Exception {
+		CountDownLatch stalled = new CountDownLatch(1);
+		AtomicInteger taken = new AtomicInteger();
+		int channels = 10; // maxThreads is 8
+		// a worker per handler: only the threads of the client are in question
+		instance.stop();
+		instance = new WebSocketInstance(new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "ws", "uri",
+				"ws://localhost:" + PORT + "/m", "connectTimeout", 3000L, "workerThreads", "virtual")));
+		instance.startStandalone();
+		awaitConnected(instance);
+		int each = 6;
+		for (int c = 0; c < channels; c++) {
+			instance.subscribe(instance.newBuilder().channel("stalled/" + c).extensionEntry(EXTENSION_BUFFER_SIZE, 2).buildContext())
+					.forEach(m -> {
+						try {
+							stalled.await();
+						} catch (InterruptedException e) {
+							Thread.currentThread().interrupt();
+						}
+						taken.incrementAndGet();
+					});
+		}
+		CountDownLatch other = new CountDownLatch(1);
+		WebSocketInstance sender = new WebSocketInstance(new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "sender", "uri",
+				"ws://localhost:" + PORT + "/m", "connectTimeout", 3000L)));
+		instance.subscribe("other").forEach(m -> other.countDown());
+		sender.startStandalone();
+		try {
+			awaitConnected(sender);
+			for (int c = 0; c < channels; c++) {
+				for (int i = 0; i < each; i++) {
+					assertThat(sender.publish(message("stalled/" + c), null).getFailure()).isNull();
+				}
+			}
+			Thread.sleep(500);
+			Promise<Void> published = instance.publish(message("other"), null);
+			long end = System.currentTimeMillis() + 3000;
+			while (!published.isDone() && System.currentTimeMillis() < end) {
+				Thread.sleep(10);
+			}
+			assertThat(published.isDone()).as("a publish beside the stalled channels is done").isTrue();
+			assertThat(other.await(3, TimeUnit.SECONDS)).as("another channel is delivered").isTrue();
+		} finally {
+			stalled.countDown();
+			sender.stop();
+		}
+		long end = System.currentTimeMillis() + 5000;
+		while (taken.get() < channels * each && System.currentTimeMillis() < end) {
+			Thread.sleep(10);
+		}
+		assertThat(taken).as("nothing is lost, reading goes on").hasValue(channels * each);
 	}
 
 	private Message message(String channel) {

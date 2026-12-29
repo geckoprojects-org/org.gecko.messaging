@@ -721,7 +721,8 @@ subscription ends is rejected, with re-queue on a queue, also when the consumer 
 while a delivery waits for room in a full `BLOCK` buffer (that delivery returns); one a
 `DISCARD_OLDEST` buffer discards is counted as dropped and rejected without re-queue. Without broker flow control (QoS 0, AMQP
 auto-ack, WebSocket) the queue policy applies; WebSocket reads further frames only while fewer
-than `bufferSize` messages are in flight. That holds the messages back at the hub, it does not
+than `bufferSize` messages are in flight and the buffer of every `BLOCK` subscription of the channel
+has room for a message of `maxMessageSize` (with `bufferBytes` below it: one message at a time). That holds the messages back at the hub, it does not
 slow the sender: the bundled hub queues a bounded number of frames for a session
 (`maxOutgoingFrames`) and closes one that falls further behind. The instance then opens the
 session of that channel anew, logs a warning and counts it; the messages of that channel sent
@@ -757,7 +758,7 @@ runtime DTO and of each `SubscriptionDTO` (`0` where the client sets none).
 | mqtt | `receiveMaximum`, one per connection, fixed at CONNECT | lowered to the instance's `bufferSize`; a subscription or response stream with a smaller own buffer (`BLOCK`, `FAIL`) cannot lower it and is warned about |
 | amqp | `prefetch`, per subscription channel | lowered to the instance's `bufferSize` and to each subscription's own `bufferSize`; the shared reply channel keeps the instance's, a smaller response-stream buffer is warned about (once) |
 | mqtt3 | the broker's in-flight limit (e.g. Mosquitto `max_inflight_messages`), not set by the client | no adjustment, `receiveWindow` is `0`: keep `bufferSize` at least the broker's limit |
-| websocket | reads further frames only while fewer than `bufferSize` are in flight | aligned by construction, `receiveWindow` `0` |
+| websocket | reads further frames only while fewer than `bufferSize` are in flight and every `BLOCK` buffer of the channel has room | aligned by construction, `receiveWindow` `0` |
 | memory | none | — |
 
 Settings by scenario (MQTT/AMQP; measured with `LoadTest`, `LOAD_INSTANCE=tck-load-edge` /
@@ -1063,7 +1064,7 @@ nothing is shown without its group start.
 | Instance key | Default | |
 |---|---|---|
 | `sessionLease` | `10000` ms | requested lease (extension `osgi.messaging.replyTo.sessionLease`) |
-| `minSessionLease` / `maxSessionLease` | `1000` / `300000` ms | the responder keeps a lease within |
+| `minSessionLease` / `maxSessionLease` | `1000` / `300000` ms | the responder keeps a lease within; the requester takes a granted one up to the larger of its own `maxSessionLease` and what it asked for |
 | `maxSessions` | `16` | open sessions per handler |
 
 **Flow.Publisher.** `org.gecko.messaging.api.util.Flows` adapts between `PushStream` and
