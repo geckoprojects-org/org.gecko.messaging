@@ -439,14 +439,16 @@ class InMemoryInstanceTest {
 		}
 	}
 
-	/** Sizes that are chosen without a window: the broker stops before a buffer is full by its bytes. */
+	/** Bytes that are bounded without a window: the broker stops before a buffer is full by its bytes. */
 	@Test
-	void aWindowThatIsNotConfiguredFollowsTheConfiguredSizes() throws Exception {
+	void aWindowThatIsNotConfiguredFollowsConfiguredBufferBytes() throws Exception {
 		// messages of up to 1 MiB (the protocol of this instance)
 		Map<Map<String, Object>, Integer> expected = new LinkedHashMap<>();
 		expected.put(Map.of("bufferBytes", 4L << 20), 4);
 		expected.put(Map.of("bufferBytes", 100L), 1);
 		expected.put(Map.of("bufferBytes", 4L << 20, "prefetch", 30L), 30);
+		// an upper bound for messages alone lowers nothing
+		expected.put(Map.of("maxMessageSize", 1L << 20), 100);
 		expected.put(Map.of(), 100);
 		for (Map.Entry<Map<String, Object>, Integer> e : expected.entrySet()) {
 			AbstractMessagingInstance i = windowed(e.getKey(), false);
