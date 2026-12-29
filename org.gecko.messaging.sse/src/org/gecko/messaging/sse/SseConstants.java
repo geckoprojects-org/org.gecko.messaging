@@ -55,6 +55,12 @@ public final class SseConstants {
 	/** Frames queued for one client; a client whose queue is full is closed. Default 64. */
 	public static final String MAX_QUEUED_FRAMES = "maxQueuedFrames";
 
+	/**
+	 * Bytes queued for all clients of the instance together; beyond, the client with the most is
+	 * closed. A frame for many clients counts once. Default 64 MiB.
+	 */
+	public static final String MAX_QUEUED_BYTES = "maxQueuedBytes";
+
 	/** Largest message in bytes, checked before publishing; default 1 MiB. */
 	public static final String MAX_MESSAGE_SIZE = "maxMessageSize";
 

@@ -112,6 +112,11 @@ class WebSocketInstanceTest {
 			}
 
 			@Override
+			public long maxQueuedBytes() {
+				return 64 << 20;
+			}
+
+			@Override
 			public String[] allowedOrigins() {
 				return new String[0];
 			}

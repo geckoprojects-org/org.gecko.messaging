@@ -36,6 +36,7 @@ import org.gecko.messaging.core.AbstractMessagingInstance;
 import org.gecko.messaging.core.MessagingConfiguration;
 import org.gecko.messaging.core.SimpleMessageContext;
 import org.gecko.messaging.core.SubscriptionHandle;
+import org.gecko.messaging.core.outgoing.OutgoingBytes;
 import org.gecko.messaging.core.cloudevents.CloudEventCodec;
 import org.osgi.util.promise.Promise;
 
@@ -63,6 +64,7 @@ public final class SseInstance extends AbstractMessagingInstance {
 	private final int maxQueuedFrames;
 	private final long heartbeatNanos;
 	private final long maxMessageSize;
+	private final OutgoingBytes outgoing;
 	private ScheduledFuture<?> heartbeats;
 
 	/**
@@ -76,6 +78,8 @@ public final class SseInstance extends AbstractMessagingInstance {
 		this.maxQueuedFrames = (int) Math.max(1, config.number(MAX_QUEUED_FRAMES, 64));
 		this.heartbeatNanos = TimeUnit.SECONDS.toNanos(Math.max(1, config.number(HEARTBEAT, 20)));
 		this.maxMessageSize = config.number(MAX_MESSAGE_SIZE, 1 << 20);
+		// never less than one message: it would close whoever it is for
+		this.outgoing = new OutgoingBytes(Math.max(maxMessageSize, config.number(MAX_QUEUED_BYTES, 64 << 20)));
 	}
 
 	// ------------------------------------------------------------------ clients
@@ -118,6 +122,11 @@ public final class SseInstance extends AbstractMessagingInstance {
 
 	int maxQueuedFrames() {
 		return maxQueuedFrames;
+	}
+
+	/** @return the bytes queued for all clients */
+	OutgoingBytes outgoing() {
+		return outgoing;
 	}
 
 	/** @return the open streams */
@@ -211,9 +220,11 @@ public final class SseInstance extends AbstractMessagingInstance {
 			LOG.log(Level.FINE, "Publishing to " + context.getChannel() + " without CloudEvent fields", e);
 		}
 		byte[] frame = SseFrames.event(id, type, new String(bytes, UTF_8));
+		OutgoingBytes.Message counted = outgoing.message(frame.length);
 		for (SseClient c : set) {
-			c.offer(frame);
+			c.offer(frame, counted);
 		}
+		outgoing.check();
 		return promises.resolved(null);
 	}
 

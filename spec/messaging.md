@@ -1440,6 +1440,7 @@ counterpart of §13.5. It keeps nothing — a message reaches the sessions open 
 | `maxThreads` | `16` | server threads |
 | `maxConnections` | `256` | open connections |
 | `maxOutgoingFrames` | `64` | frames queued per session; a slower session is closed (policy violation) |
+| `maxQueuedBytes` | `67108864` | bytes queued for all sessions together, at least `maxMessageSize`; beyond, the session with the most waiting is cut off without a close frame (logged). A binary message for many sessions counts once, a text message once per session |
 | `allowedOrigins` | none | origins a browser page may connect from; an upgrade with another `Origin` gets 403 |
 
 ### 13.7 In-Memory (`memory`)
@@ -1607,6 +1608,7 @@ HTTP runtime's idle timeout.
 | `heartbeat` | `20` | s of silence before a comment is written (min 1) |
 | `maxConnections` | `64` | open streams of the instance, then `503` |
 | `maxQueuedFrames` | `64` | frames queued per client, then the client is closed |
+| `maxQueuedBytes` | `67108864` | bytes queued for all clients of the instance together, at least `maxMessageSize`; beyond, the client with the most waiting is closed. A frame for many clients counts once |
 | `maxMessageSize` | `1048576` | bytes, checked before publishing; announced in `osgi.messaging.maxMessageSize` |
 
 Core: the four-argument constructor of `AbstractMessagingInstance` takes features the instance
@@ -1699,9 +1701,9 @@ An instance with CloudEvents takes CloudEvents only unless `cloudEvents.acceptPl
 | Payload size | `maxMessageSize` (MQTT, MQTT 3.1.1, AMQP, WebSocket; default 1 MiB), checked before sending and on receipt |
 | WebSocket sessions | at most `maxPublishSessions` publish-only sessions (a request names its reply channel; unbounded, a sender could open a session per request) |
 | WebSocket paths | no empty, `.` or `..` segments: no channel leaves the base path |
-| Hub | `maxMessageSize`, `maxConnections` (256), `maxOutgoingFrames` (64, slow sessions closed), `Origin` check against `allowedOrigins`, binds `localhost` by default, **no authentication — trusted networks only** |
+| Hub | `maxMessageSize`, `maxConnections` (256), `maxOutgoingFrames` (64, slow sessions closed), `maxQueuedBytes` (64 MiB for all sessions), `Origin` check against `allowedOrigins`, binds `localhost` by default, **no authentication — trusted networks only** |
 | Re-queue memory (mqtt3) | 1024 fingerprints, per instance: with several instances on one queue a message all of them reject is re-queued once by each; an equal later message on the topic can be taken for the re-queued one and dropped. `mqtt` carries the marker in the message and is exact |
-| SSE | `maxConnections` (64, then `503`), `maxQueuedFrames` (64, slow clients closed), `maxMessageSize`; no stream without an `SseAuthorizer` unless `authorization=gateway` is set; paths below `basePath` only; `GET` only |
+| SSE | `maxConnections` (64, then `503`), `maxQueuedFrames` (64, slow clients closed), `maxQueuedBytes` (64 MiB for all clients), `maxMessageSize`; no stream without an `SseAuthorizer` unless `authorization=gateway` is set; paths below `basePath` only; `GET` only |
 | Typed Event bridge | nothing without a route and an allow-list; `maxSize` (64 KiB) per event, nesting 32, numbers 64 characters; drops counted, the first per reason logged |
 | Reconnect | minimum delay 10 ms, jittered exponential backoff, gives up after 100 failed attempts in a row (`reconnectMaxAttempts`) |
 

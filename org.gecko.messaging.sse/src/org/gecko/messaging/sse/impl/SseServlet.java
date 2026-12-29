@@ -88,10 +88,10 @@ final class SseServlet extends HttpServlet {
 			AsyncContext async = request.startAsync();
 			// the stream lasts until the client goes or the instance ends it
 			async.setTimeout(0);
-			client = new SseClient(channel, async, instance.maxQueuedFrames(), instance::remove);
+			client = new SseClient(channel, async, instance.maxQueuedFrames(), instance.outgoing(), instance::remove);
 			instance.add(client);
 			// the headers go out at once, so the client knows the stream is open
-			client.offer(SseFrames.HEARTBEAT);
+			client.comment();
 			client.start();
 			if (client.isClosed()) {
 				// ended by the container before it was added

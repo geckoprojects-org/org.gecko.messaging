@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.MESSAGING_NAME_PROPERTY;
 
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import org.gecko.messaging.api.runtime.ConnectionState;
 import org.gecko.messaging.core.MessagingConfiguration;
 import org.junit.jupiter.api.Test;
 
@@ -51,7 +53,7 @@ class SseInstanceTest {
 						if (!instance.reserve()) {
 							continue;
 						}
-						SseClient client = new SseClient("one", context(), 4, c -> { });
+						SseClient client = new SseClient("one", context(), 4, instance.outgoing(), c -> { });
 						instance.add(client);
 						instance.remove(client);
 					}
@@ -77,11 +79,44 @@ class SseInstanceTest {
 				Map.of(MESSAGING_NAME_PROPERTY, "sse", "cloudEvents", "structured", "maxConnections", (long) MAX)));
 		for (int i = 0; i < 3; i++) {
 			assertThat(instance.reserve()).isTrue();
-			instance.add(new SseClient("c" + i, context(), 4, instance::remove));
+			instance.add(new SseClient("c" + i, context(), 4, instance.outgoing(), instance::remove));
 		}
 		assertThat(instance.openStreams()).isEqualTo(3);
 		instance.closeStreams();
 		assertThat(instance.openStreams()).isZero();
+	}
+
+	/** Clients that take nothing, each on a channel of its own: together they are bounded in bytes. */
+	@Test
+	void whatIsQueuedForAllClientsIsBounded() throws Exception {
+		long max = 100_000;
+		SseInstance instance = new SseInstance(new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "sse", "cloudEvents",
+				"structured", "maxQueuedBytes", max, "maxMessageSize", 10_000L)));
+		instance.startStandalone();
+		try {
+			long end = System.currentTimeMillis() + 5000;
+			while (instance.getConnectionState() != ConnectionState.CONNECTED && System.currentTimeMillis() < end) {
+				Thread.sleep(5);
+			}
+			int clients = 10;
+			for (int i = 0; i < clients; i++) {
+				assertThat(instance.reserve()).isTrue();
+				// never started: the container did not call onWritePossible, frames wait
+				instance.add(new SseClient("c" + i, context(), 64, instance.outgoing(), instance::remove));
+			}
+			for (int round = 0; round < 30; round++) {
+				for (int i = 0; i < clients; i++) {
+					instance.publish(instance.newBuilder().channel("c" + i).content(ByteBuffer.wrap(new byte[5_000])).buildMessage(), null)
+							.getValue();
+					assertThat(instance.outgoing().waiting()).as("bytes queued").isLessThanOrEqualTo(max);
+				}
+			}
+			assertThat(instance.openStreams()).as("streams left").isLessThan(clients);
+			instance.closeStreams();
+			assertThat(instance.outgoing().waiting()).isZero();
+		} finally {
+			instance.stop();
+		}
 	}
 
 	private static AsyncContext context() {
