@@ -19,7 +19,9 @@ import org.osgi.annotation.versioning.ProviderType;
 /**
  * The context of a message that is a CloudEvent. Instances with
  * {@link org.gecko.messaging.api.MessagingConstants#FEATURE_CLOUD_EVENTS} deliver received
- * CloudEvents with such a context; messages that are not CloudEvents keep a plain context.
+ * CloudEvents with such a context. Messages that are no CloudEvents are dropped and counted, unless
+ * the instance is configured with {@code cloudEvents.acceptPlain}: then they are delivered with a
+ * plain context.
  */
 @ProviderType
 public interface CloudEventMessageContext extends MessageContext {

@@ -37,9 +37,10 @@ public class FeatureNotSupportedException extends MessagingException {
 	/**
 	 * Returns the feature that is not supported: a {@code FEATURE_} name of
 	 * {@link MessagingConstants}, or — for a value no feature covers, such as an unknown channel
-	 * type — the extension key carrying it.
+	 * type — the extension key carrying it, or — for a builder adapted to a type no feature
+	 * stands for — the name of that type.
 	 *
-	 * @return the feature name, or the extension key of an unknown value
+	 * @return the feature name, the extension key of an unknown value, or the name of a type
 	 */
 	public String getFeature() {
 		return feature;

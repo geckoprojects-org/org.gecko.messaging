@@ -1276,6 +1276,7 @@ no CloudEvent on an instance that takes CloudEvents only, or discarded by a full
 throttling broker are visible.
 `ChannelDTO`: `name`, `extension`, `connected` (subscribed on the broker right now).
 `ReplyToSubscriptionDTO`: `handlerService`, `requestChannel`, `replyChannel` (or `null`), `many`,
+`session`, `openSessions` (sessions of a session handler open now),
 `handledRequests`, `refusedRequests`.
 
 ---
