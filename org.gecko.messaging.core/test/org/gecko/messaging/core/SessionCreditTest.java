@@ -15,6 +15,8 @@ package org.gecko.messaging.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -111,6 +113,31 @@ class SessionCreditTest {
 		Thread.sleep(100);
 		gate.end();
 		assertThat(waiting.get(5, TimeUnit.SECONDS)).as("ended").isFalse();
+	}
+
+	/** More sessions whose requester grants nothing than the scheduler replaces carrier threads. */
+	@Test
+	void virtualThreadsWaitingForCreditLeaveTheOthersRunning() throws Exception {
+		List<Gate> gates = new ArrayList<>();
+		List<Thread> waiting = new ArrayList<>();
+		for (int i = 0; i < 300; i++) {
+			Gate gate = new Gate();
+			gate.granted(1L);
+			gate.tryTake();
+			gates.add(gate);
+			waiting.add(Thread.ofVirtual().start(() -> take(gate)));
+		}
+		Thread.sleep(1000);
+		CompletableFuture<Void> other = new CompletableFuture<>();
+		Thread.ofVirtual().start(() -> other.complete(null));
+		try {
+			other.get(5, TimeUnit.SECONDS);
+		} finally {
+			gates.forEach(Gate::end);
+			for (Thread t : waiting) {
+				t.join(5000);
+			}
+		}
 	}
 
 	private static boolean take(Gate gate) {

@@ -112,21 +112,26 @@ final class SessionCredit {
 		private long sent;
 		/** Guarded by this. */
 		private boolean ended;
+		/** Told of credit and of the end, outside the monitor. */
+		private final Signal changed = new Signal();
 
 		/**
 		 * The receiver granted a total. Without any grant the sender sends without credit.
 		 *
 		 * @param total the messages the sender may have sent in all, {@code null} for none named
 		 */
-		synchronized void granted(Long total) {
+		void granted(Long total) {
 			if (total == null || total <= 0) {
 				return;
 			}
-			limited = true;
-			if (total > granted) {
+			synchronized (this) {
+				limited = true;
+				if (total <= granted) {
+					return;
+				}
 				granted = total;
-				notifyAll();
 			}
+			changed.signal();
 		}
 
 		/**
@@ -134,13 +139,15 @@ final class SessionCredit {
 		 *
 		 * @param increment the messages the sender may send in addition, {@code null} for none named
 		 */
-		synchronized void add(Long increment) {
+		void add(Long increment) {
 			if (increment == null || increment <= 0) {
 				return;
 			}
-			limited = true;
-			granted = granted > Long.MAX_VALUE - increment ? Long.MAX_VALUE : granted + increment;
-			notifyAll();
+			synchronized (this) {
+				limited = true;
+				granted = granted > Long.MAX_VALUE - increment ? Long.MAX_VALUE : granted + increment;
+			}
+			changed.signal();
 		}
 
 		/** @return whether the receiver granted credit */
@@ -169,24 +176,32 @@ final class SessionCredit {
 		 * @return {@code false} if the gate ended or the caller gave up
 		 * @throws InterruptedException if interrupted
 		 */
-		synchronized boolean take(long pollMillis, BooleanSupplier giveUp) throws InterruptedException {
-			while (!ended && limited && sent >= granted) {
+		boolean take(long pollMillis, BooleanSupplier giveUp) throws InterruptedException {
+			while (true) {
+				long seen = changed.seen();
+				synchronized (this) {
+					if (ended) {
+						return false;
+					}
+					if (!limited || sent < granted) {
+						sent++;
+						return true;
+					}
+				}
 				if (giveUp.getAsBoolean()) {
 					return false;
 				}
-				wait(Math.max(1, pollMillis));
+				// not on the monitor: a virtual thread would keep its carrier while it waits
+				changed.await(seen, Math.max(1, pollMillis));
 			}
-			if (ended) {
-				return false;
-			}
-			sent++;
-			return true;
 		}
 
 		/** Ends the gate: who waits for credit returns. */
-		synchronized void end() {
-			ended = true;
-			notifyAll();
+		void end() {
+			synchronized (this) {
+				ended = true;
+			}
+			changed.signal();
 		}
 
 	}
