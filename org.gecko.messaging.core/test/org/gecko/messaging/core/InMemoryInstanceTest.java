@@ -22,6 +22,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -435,6 +436,29 @@ class InMemoryInstanceTest {
 					.containsExactlyInAnyOrder("small=5", "default=40");
 		} finally {
 			i.stop();
+		}
+	}
+
+	/** Bytes that are bounded without a window: the broker stops before a buffer is full by its bytes. */
+	@Test
+	void aWindowThatIsNotConfiguredFollowsConfiguredBufferBytes() throws Exception {
+		// messages of up to 1 MiB (the protocol of this instance)
+		Map<Map<String, Object>, Integer> expected = new LinkedHashMap<>();
+		expected.put(Map.of("bufferBytes", 4L << 20), 4);
+		expected.put(Map.of("bufferBytes", 100L), 1);
+		expected.put(Map.of("bufferBytes", 4L << 20, "prefetch", 30L), 30);
+		// an upper bound for messages alone lowers nothing
+		expected.put(Map.of("maxMessageSize", 1L << 20), 100);
+		expected.put(Map.of(), 100);
+		for (Map.Entry<Map<String, Object>, Integer> e : expected.entrySet()) {
+			AbstractMessagingInstance i = windowed(e.getKey(), false);
+			try {
+				i.startStandalone();
+				await(() -> i.getConnectionState() == ConnectionState.CONNECTED);
+				assertThat(i.getRuntimeDTO().receiveWindow).as("%s", e.getKey()).isEqualTo(e.getValue());
+			} finally {
+				i.stop();
+			}
 		}
 	}
 

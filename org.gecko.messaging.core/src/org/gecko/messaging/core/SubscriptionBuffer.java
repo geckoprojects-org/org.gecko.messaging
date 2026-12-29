@@ -15,9 +15,11 @@ package org.gecko.messaging.core;
 
 import static org.gecko.messaging.api.MessagingConstants.*;
 
+import java.util.ArrayList;
 import java.util.Iterator;
-import java.util.Map;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +69,9 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 	/** The messages the buffer dropped. Guarded by this. */
 	private long dropped;
 	/** The stream is closed: nothing takes from the queue any more. Guarded by this. */
+	/** Messages dropped and abandoned under the monitor that are not settled yet. */
+	private List<Message> toDrop;
+	private List<Message> toAbandon;
 	private boolean released;
 	/** The end of the stream is in the queue: nothing goes in behind it. Guarded by this. */
 	private boolean ended;
@@ -162,6 +167,14 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 			room.signal();
 			return;
 		}
+		try {
+			offerData(queue, event);
+		} finally {
+			settle();
+		}
+	}
+
+	private void offerData(BlockingQueue<PushEvent<? extends Message>> queue, PushEvent<? extends Message> event) throws Exception {
 		long n = bytes(event.getData());
 		boolean first = true;
 		long waited = 0;
@@ -171,14 +184,14 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 			synchronized (this) {
 				blockedNanos += waited;
 				if (released || ended) {
-					abandon(event.getData());
+					abandonLater(event.getData());
 					return;
 				}
 				if (first && groupHeader != null) {
 					if (startsGroup(event)) {
 						skipping = false;
 					} else if (skipping) {
-						dropped(event.getData());
+						dropLater(event.getData());
 						return;
 					}
 				}
@@ -202,7 +215,7 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 								// hold the start of the group, taken from the queue and not yet
 								// reported
 								skipping = true;
-								dropped(event.getData());
+								dropLater(event.getData());
 								return;
 							}
 							break;
@@ -225,6 +238,14 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 			room.await(seen, wait);
 			waited = policy == Policy.BLOCK ? System.nanoTime() - start : 0;
 		}
+	}
+
+	/**
+	 * @param n the size of a message
+	 * @return {@code false} if offering a message of that size now would wait for room
+	 */
+	synchronized boolean hasRoom(long n) {
+		return policy != Policy.BLOCK || released || ended || fits(n);
 	}
 
 	/** A message larger than the byte limit is taken into an empty buffer, alone. */
@@ -269,7 +290,7 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 		if (groupHeader != null && startsGroup(message)) {
 			groupStarts--;
 		}
-		dropped(message);
+		dropLater(message);
 	}
 
 	/**
@@ -288,11 +309,12 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 				if (event.getType() == EventType.DATA) {
 					messages--;
 					bytes -= bytes(event.getData());
-					abandon(event.getData());
+					abandonLater(event.getData());
 				}
 			}
 		}
 		room.signal();
+		settle();
 	}
 
 	/**
@@ -350,11 +372,58 @@ final class SubscriptionBuffer implements QueuePolicy<Message, BlockingQueue<Pus
 		return Math.max(0, messages);
 	}
 
-	/** Counts and settles a message that does not reach the stream. */
+	/** Under the monitor: a message that does not reach the stream, settled by {@link #settle()}. */
+	private void dropLater(Message message) {
+		dropped++;
+		if (toDrop == null) {
+			toDrop = new ArrayList<>();
+		}
+		toDrop.add(message);
+	}
+
+	/** Under the monitor: a message the closed stream will not take, settled by {@link #settle()}. */
+	private void abandonLater(Message message) {
+		if (AcknowledgeSupport.of(message) == null) {
+			return;
+		}
+		if (toAbandon == null) {
+			toAbandon = new ArrayList<>();
+		}
+		toAbandon.add(message);
+	}
+
+	/**
+	 * Settles what was dropped and abandoned under the monitor, outside it: settling calls the
+	 * client library (a reject is network I/O) and callbacks of the application, and neither may
+	 * hold the stream, the runtime DTO or a close of the stream meanwhile — or deadlock with a
+	 * lock of the application.
+	 */
+	private void settle() {
+		List<Message> drop;
+		List<Message> abandon;
+		synchronized (this) {
+			drop = toDrop;
+			abandon = toAbandon;
+			toDrop = null;
+			toAbandon = null;
+		}
+		if (drop != null) {
+			drop.forEach(this::settleDropped);
+		}
+		if (abandon != null) {
+			abandon.forEach(SubscriptionBuffer::abandon);
+		}
+	}
+
+	/** Counts and settles a message that does not reach the stream. Not under the monitor. */
 	private void dropped(Message message) {
 		synchronized (this) {
 			dropped++;
 		}
+		settleDropped(message);
+	}
+
+	private void settleDropped(Message message) {
 		SubscriptionHandle h = handle.get();
 		if (h != null) {
 			h.dropped();

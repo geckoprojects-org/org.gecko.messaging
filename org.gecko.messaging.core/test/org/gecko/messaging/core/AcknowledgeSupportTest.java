@@ -14,13 +14,17 @@
 package org.gecko.messaging.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.gecko.messaging.api.MessagingConstants.EXTENSION_BUFFER_SIZE;
 import static org.gecko.messaging.api.MessagingConstants.EXTENSION_CHANNEL_TYPE;
+import static org.gecko.messaging.api.MessagingConstants.EXTENSION_QUEUE_POLICY;
 import static org.gecko.messaging.api.MessagingConstants.CHANNEL_TYPE_QUEUE;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.gecko.messaging.api.Message;
@@ -83,6 +87,65 @@ class AcknowledgeSupportTest {
 		assertThat(acknowledged).as("accepted, as the function decided").hasValue(5);
 		assertThat(handle.openAcknowledgements).isEmpty();
 		assertThat(received).as("a failed decision keeps the message from the stream").isEmpty();
+	}
+
+	/** Settling a discarded message is the client library's I/O: it holds neither the runtime nor the stream. */
+	@Test
+	void settlingADiscardedMessageHoldsNoOneElse() throws Exception {
+		instance = new ByHandInstance(Map.of(), subscriptions, new CopyOnWriteArrayList<>(), new CopyOnWriteArrayList<>());
+		instance.startStandalone();
+		long end = System.currentTimeMillis() + 5000;
+		while (instance.getConnectionState() != ConnectionState.CONNECTED && System.currentTimeMillis() < end) {
+			Thread.sleep(5);
+		}
+		MessageContext ctx = instance.newBuilder().channel("d").extensionEntry(EXTENSION_BUFFER_SIZE, 1)
+				.extensionEntry(EXTENSION_QUEUE_POLICY, "discard_oldest").buildContext();
+		CountDownLatch go = new CountDownLatch(1);
+		CountDownLatch settling = new CountDownLatch(1);
+		CountDownLatch settle = new CountDownLatch(1);
+		instance.subscribe(ctx).forEach(m -> {
+			try {
+				go.await();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		});
+		SubscriptionHandle handle = subscriptions.get(0);
+		Acknowledger slow = new Acknowledger() {
+			@Override
+			public void acknowledge() {
+				held();
+			}
+
+			@Override
+			public void reject(boolean requeue) {
+				held();
+			}
+
+			private void held() {
+				settling.countDown();
+				try {
+					settle.await(10, TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			}
+		};
+		Thread protocol = new Thread(() -> {
+			for (int i = 0; i < 4; i++) {
+				handle.deliver(new SimpleMessageContextBuilder().channel("d").buildSimple(), new byte[] { (byte) i }, slow);
+			}
+		});
+		protocol.setDaemon(true);
+		protocol.start();
+		try {
+			assertThat(settling.await(5, TimeUnit.SECONDS)).as("a message was discarded").isTrue();
+			CompletableFuture<Integer> read = CompletableFuture.supplyAsync(() -> instance.getRuntimeDTO().subscriptions.length);
+			assertThat(read.get(2, TimeUnit.SECONDS)).as("the runtime DTO, read while a message is settled").isEqualTo(1);
+		} finally {
+			settle.countDown();
+			go.countDown();
+		}
 	}
 
 	/** Handed back to the queue for another receiver and delivered here as well: processed twice. */

@@ -156,6 +156,18 @@ public final class SubscriptionHandle {
 		return buffer != null && buffer.blocksWhenFull();
 	}
 
+	/**
+	 * Returns whether {@link #deliver} takes a message now without waiting for room. A protocol
+	 * that reads on demand asks before it reads on, and again when a message was completed.
+	 *
+	 * @param bytes the size of the message, or the largest there can be
+	 * @return {@code false} if the delivery would wait
+	 */
+	public boolean hasRoom(long bytes) {
+		SubscriptionBuffer buffer = sink().buffer();
+		return buffer == null || buffer.hasRoom(bytes);
+	}
+
 	/** @return whether this subscription is internal (reply-to, whiteboard) */
 	public boolean isInternal() {
 		return internal;

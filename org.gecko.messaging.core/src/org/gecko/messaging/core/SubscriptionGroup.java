@@ -105,6 +105,22 @@ public final class SubscriptionGroup {
 	}
 
 	/**
+	 * Returns whether every local subscription takes a message now without waiting for room.
+	 *
+	 * @param bytes the size of the message, or the largest there can be
+	 * @return {@code false} if a delivery would wait
+	 * @see SubscriptionHandle#hasRoom(long)
+	 */
+	public boolean hasRoom(long bytes) {
+		for (SubscriptionHandle h : handles) {
+			if (!h.hasRoom(bytes)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
 	 * Delivers a received message to the local subscriptions.
 	 *
 	 * @param context the context of the message

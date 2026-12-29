@@ -259,7 +259,9 @@ final class SessionClient implements MessagingSession {
 				return;
 			}
 			if (granted != null && granted > 0) {
-				lease = granted;
+				// a responder may grant more than asked, but not decide alone how long a session
+				// it no longer serves is kept here
+				lease = Math.min(granted, Math.max(lease, instance.getConfiguration().number("maxSessionLease", 300_000)));
 			}
 			sendChannel = channel.toString();
 			long period = Math.max(1, lease / 3);

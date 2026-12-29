@@ -121,7 +121,10 @@ run protocol driver reconnects in parallel to its own (§10).
 
 **Blocking handlers.** A stream handler or reply-to handler that blocks holds a worker for that
 time: with `workerThreads` platform threads, that many blocking handlers hold back every other
-subscription of the instance (never a protocol thread: §8, acknowledged when taken). Promise
+subscription of the instance. A stream handler never holds a protocol thread (§8, acknowledged
+when taken). A reply-to handler does in one case: with more than `bufferSize` requests of it in
+flight the receiving thread runs the handler itself (§9.3), and a handler that blocks then holds
+every delivery of the connection. Promise
 callbacks and connection events run apart from the workers, so a handler that waits for a
 promise of its own instance — a request inside a stream handler — cannot wait for itself. Slow
 or blocking handlers belong on `workerThreads=virtual` or an instance of their own.
@@ -153,6 +156,7 @@ listed per binding in §13. Numeric values may be given as numbers or strings.
 | `reconnectMaxAttempts` | long | `100` | Failed attempts in a row after which the instance gives up (`CLOSED`); `0` never gives up. |
 | `reconnectStableAfter` | long ms | `30000` | How long a connection must hold before the backoff starts over. |
 | `replyTimeout` | long ms | `30000` | Default wait of a `ReplyToPublisher` for a response. |
+| `replyManyChannel` | String | `shared` | `shared`: requests with many responses that name no reply channel use the generated channel of the instance; `own`: each gets a generated channel and a subscription of its own (§9.1). |
 | `replyChannelPrefix` | String | `osgi/messaging/reply/<clientId>` | Prefix of generated reply channels. |
 | `replyToAllowed` | String (comma-separated), String[] or Collection | `osgi/messaging/reply/` and, if set, `replyChannelPrefix` + `/` | Prefixes a reply-to channel of a received request must start with to be answered; `*` allows any (§9.6). A configured prefix matches as given: end it with the separator to allow a subtree. |
 | `sessionChannelAllowed` | as `replyToAllowed` | as `replyToAllowed` | Prefixes the channel a responder names in the `accept` of a duplex session must start with; `*` allows any (§9.7). The extension `osgi.messaging.replyTo.sessionChannelAllowed` adds prefixes per session. |
@@ -717,7 +721,8 @@ subscription ends is rejected, with re-queue on a queue, also when the consumer 
 while a delivery waits for room in a full `BLOCK` buffer (that delivery returns); one a
 `DISCARD_OLDEST` buffer discards is counted as dropped and rejected without re-queue. Without broker flow control (QoS 0, AMQP
 auto-ack, WebSocket) the queue policy applies; WebSocket reads further frames only while fewer
-than `bufferSize` messages are in flight. That holds the messages back at the hub, it does not
+than `bufferSize` messages are in flight and the buffer of every `BLOCK` subscription of the channel
+has room for a message of `maxMessageSize` (with `bufferBytes` below it: one message at a time). That holds the messages back at the hub, it does not
 slow the sender: the bundled hub queues a bounded number of frames for a session
 (`maxOutgoingFrames`) and closes one that falls further behind. The instance then opens the
 session of that channel anew, logs a warning and counts it; the messages of that channel sent
@@ -732,10 +737,20 @@ instance, so slow consumers belong in an instance of their own.
 > `bufferSize` ≥ receive window and `bufferBytes` ≥ receive window × largest message.
 
 The instance therefore lowers a configured receive window to `bufferSize` (logged once at INFO)
-instead of trusting the configuration. Bytes are not adjusted for — the largest message is rarely
-the usual one, and the byte bound protects the heap: when window × `maxMessageSize` exceeds
-`bufferBytes`, that is logged once, as a WARNING if one of the three values is configured, at FINE
-for the defaults (100 × 1 MiB against 16 MiB). The effective window is `receiveWindow` of the
+instead of trusting the configuration. For bytes it depends on what is configured, when
+window × `maxMessageSize` exceeds `bufferBytes`:
+
+- the window is not configured and `bufferBytes` is: the window follows it,
+  `bufferBytes / maxMessageSize`, at least 1 (logged once at INFO) — the bytes are bounded on
+  purpose;
+- the window is configured, or only `maxMessageSize` is: the window stays, logged once as a
+  WARNING — the byte bound protects the heap, and the queue policy applies when it is reached.
+  A `maxMessageSize` is an upper bound as a rule, and a window for the largest message would
+  slow down the usual ones (throughput over a link is about window / round trip);
+- nothing is configured: the defaults stay (100 × 1 MiB against 16 MiB, the largest message is
+  rarely the usual one), logged at FINE.
+
+The effective window is `receiveWindow` of the
 runtime DTO and of each `SubscriptionDTO` (`0` where the client sets none).
 
 | Binding | Window | Follows the buffer |
@@ -743,7 +758,7 @@ runtime DTO and of each `SubscriptionDTO` (`0` where the client sets none).
 | mqtt | `receiveMaximum`, one per connection, fixed at CONNECT | lowered to the instance's `bufferSize`; a subscription or response stream with a smaller own buffer (`BLOCK`, `FAIL`) cannot lower it and is warned about |
 | amqp | `prefetch`, per subscription channel | lowered to the instance's `bufferSize` and to each subscription's own `bufferSize`; the shared reply channel keeps the instance's, a smaller response-stream buffer is warned about (once) |
 | mqtt3 | the broker's in-flight limit (e.g. Mosquitto `max_inflight_messages`), not set by the client | no adjustment, `receiveWindow` is `0`: keep `bufferSize` at least the broker's limit |
-| websocket | reads further frames only while fewer than `bufferSize` are in flight | aligned by construction, `receiveWindow` `0` |
+| websocket | reads further frames only while fewer than `bufferSize` are in flight and every `BLOCK` buffer of the channel has room | aligned by construction, `receiveWindow` `0` |
 | memory | none | — |
 
 Settings by scenario (MQTT/AMQP; measured with `LoadTest`, `LOAD_INSTANCE=tck-load-edge` /
@@ -817,11 +832,28 @@ Rules:
 - A response stream is buffered like a subscription stream (§7, §8): `bufferSize`, `bufferBytes`,
   `queuePolicy` and `groupHeader` of the request's extensions, bounded by the instance's; invalid
   settings throw at once. The settings are not sent with the request. Each request has a buffer of
-  its own, so a slow consumer does not hold up the dispatcher of the shared reply channel; a
+  its own, so a slow consumer does not hold up the dispatcher of the shared reply channel as long
+  as its buffer has room; a
   response counts as taken, and is acknowledged on the broker, once the stream takes it from that
   buffer. As for subscriptions, a buffer at least the broker window never fills; a stalled stream
   then holds places of that window (on MQTT per connection). The reply timeout does not run while
   responses wait in the buffer: the responder is held back by the consumer, not late.
+- A response stream whose buffer is smaller than the window, with `BLOCK`, and whose consumer
+  takes nothing, holds whoever delivers into it. What that is depends on the protocol, measured
+  with a buffer of 2, 20 responses and a second request beside it on one instance:
+
+  | Binding | shared reply channel | reply channel of its own |
+  |---|---|---|
+  | amqp | the other request times out | answered at once: a consumer per subscription |
+  | mqtt (v5) | times out | times out: one thread of the client delivers every subscription |
+  | mqtt3, websocket | answered | answered |
+  | memory | times out | times out: one delivery thread of the broker |
+
+  With `replyManyChannel=own` every request with many responses that names no reply channel gets
+  a generated channel and a subscription of its own (one subscribe and unsubscribe per request);
+  that separates the requests where the protocol separates subscriptions, which is AMQP. On MQTT
+  it does not: there a consumer that may stall gets a buffer at least the window, `FAIL` or
+  `DISCARD_OLDEST`, or an instance of its own.
 
 ### 9.2 Generated Reply Channels
 
@@ -1032,7 +1064,7 @@ nothing is shown without its group start.
 | Instance key | Default | |
 |---|---|---|
 | `sessionLease` | `10000` ms | requested lease (extension `osgi.messaging.replyTo.sessionLease`) |
-| `minSessionLease` / `maxSessionLease` | `1000` / `300000` ms | the responder keeps a lease within |
+| `minSessionLease` / `maxSessionLease` | `1000` / `300000` ms | the responder keeps a lease within; the requester takes a granted one up to the larger of its own `maxSessionLease` and what it asked for |
 | `maxSessions` | `16` | open sessions per handler |
 
 **Flow.Publisher.** `org.gecko.messaging.api.util.Flows` adapts between `PushStream` and

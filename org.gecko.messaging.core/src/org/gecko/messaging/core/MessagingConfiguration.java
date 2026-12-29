@@ -148,6 +148,10 @@ public final class MessagingConfiguration {
 		if (failures != null && !List.of("stop", "continue").contains(failures.trim().toLowerCase(Locale.ROOT))) {
 			throw new MessagingException("'streamPublishFailures' must be stop or continue, not " + failures);
 		}
+		String replyMany = string("replyManyChannel", null);
+		if (replyMany != null && !List.of("shared", "own").contains(replyMany.trim().toLowerCase(Locale.ROOT))) {
+			throw new MessagingException("'replyManyChannel' must be shared or own, not " + replyMany);
+		}
 		String policy = string("queuePolicy", null);
 		if (policy != null && !List.of("BLOCK", "DISCARD_OLDEST", "FAIL").contains(policy.trim().toUpperCase(Locale.ROOT))) {
 			throw new MessagingException("'queuePolicy' must be BLOCK, DISCARD_OLDEST or FAIL, not " + policy);
@@ -271,6 +275,15 @@ public final class MessagingConfiguration {
 	/** @return how long a connection must hold before the reconnect backoff starts over, in ms */
 	public long reconnectStableAfter() {
 		return number("reconnectStableAfter", 30_000);
+	}
+
+	/**
+	 * @return whether a request with many responses that names no reply channel gets a generated
+	 *         channel and a subscription of its own ({@code replyManyChannel=own}) instead of the
+	 *         shared ones of the instance ({@code shared}, the default)
+	 */
+	public boolean replyManyOwnChannel() {
+		return "own".equals(string("replyManyChannel", "shared").trim().toLowerCase(Locale.ROOT));
 	}
 
 	/** @return the default reply timeout in ms */
