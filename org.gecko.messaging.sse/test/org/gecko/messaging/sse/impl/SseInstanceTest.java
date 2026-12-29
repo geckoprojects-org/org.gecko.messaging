@@ -13,10 +13,13 @@
  */
 package org.gecko.messaging.sse.impl;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.MESSAGING_NAME_PROPERTY;
 
 import java.lang.reflect.Proxy;
+import java.lang.management.ManagementFactory;
+import java.util.Locale;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -34,6 +37,8 @@ import jakarta.servlet.AsyncContext;
 import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.WriteListener;
+
+import com.sun.management.ThreadMXBean;
 
 /** The books of the open streams. */
 class SseInstanceTest {
@@ -117,6 +122,45 @@ class SseInstanceTest {
 		} finally {
 			instance.stop();
 		}
+	}
+
+	/** The envelope was parsed again for its id and type, and copied four times on its way into the frame. */
+	@Test
+	void whatAPublishAllocates() throws Exception {
+		SseInstance instance = new SseInstance(new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "sse", "cloudEvents",
+				"structured")));
+		instance.startStandalone();
+		try {
+			long end = System.currentTimeMillis() + 5000;
+			while (instance.getConnectionState() != ConnectionState.CONNECTED && System.currentTimeMillis() < end) {
+				Thread.sleep(5);
+			}
+			assertThat(instance.reserve()).isTrue();
+			instance.add(new SseClient("c", context(), 64, instance.outgoing(), instance::remove));
+			int size = 64 * 1024;
+			byte[] json = ("{\"a\":\"" + "x".repeat(size - 8) + "\"}").getBytes(UTF_8);
+			double text = allocated(instance, "text/plain", json) / (double) size;
+			double data = allocated(instance, "application/json", json) / (double) size;
+			System.out.printf(Locale.ROOT, "COST sse publish of 64 KiB: %.1f times the size as text, %.1f as JSON%n", text, data);
+			assertThat(text).as("times the size, as text").isLessThan(9);
+			assertThat(data).as("times the size, as JSON").isLessThan(9);
+		} finally {
+			instance.stop();
+		}
+	}
+
+	private static long allocated(SseInstance instance, String contentType, byte[] payload) throws Exception {
+		ThreadMXBean threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+		long start = 0;
+		int rounds = 40;
+		for (int i = 0; i < 2 * rounds; i++) {
+			if (i == rounds) {
+				start = threads.getThreadAllocatedBytes(Thread.currentThread().threadId());
+			}
+			instance.publish(instance.newBuilder().channel("c").contentType(contentType).content(ByteBuffer.wrap(payload)).buildMessage(),
+					null).getValue();
+		}
+		return (threads.getThreadAllocatedBytes(Thread.currentThread().threadId()) - start) / rounds;
 	}
 
 	private static AsyncContext context() {

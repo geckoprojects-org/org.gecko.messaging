@@ -13,7 +13,6 @@
  */
 package org.gecko.messaging.sse.impl;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.gecko.messaging.api.MessagingConstants.*;
 import static org.gecko.messaging.sse.SseConstants.*;
 
@@ -32,12 +31,12 @@ import org.gecko.messaging.api.FeatureNotSupportedException;
 import org.gecko.messaging.api.MessageContext;
 import org.gecko.messaging.api.MessagingException;
 import org.gecko.messaging.api.cloudevents.CloudEvent;
+import org.gecko.messaging.api.cloudevents.CloudEventMessageContext;
 import org.gecko.messaging.core.AbstractMessagingInstance;
 import org.gecko.messaging.core.MessagingConfiguration;
 import org.gecko.messaging.core.SimpleMessageContext;
 import org.gecko.messaging.core.SubscriptionHandle;
 import org.gecko.messaging.core.outgoing.OutgoingBytes;
-import org.gecko.messaging.core.cloudevents.CloudEventCodec;
 import org.osgi.util.promise.Promise;
 
 /**
@@ -207,19 +206,9 @@ public final class SseInstance extends AbstractMessagingInstance {
 		if (set == null || set.isEmpty()) {
 			return promises.resolved(null);
 		}
-		byte[] bytes = new byte[payload.remaining()];
-		payload.get(bytes);
-		String id = null;
-		String type = null;
-		try {
-			CloudEvent ce = CloudEventCodec.fromStructured(bytes).cloudEvent();
-			id = ce.getId();
-			type = ce.getType();
-		} catch (MessagingException e) {
-			// not an envelope: the data goes out without id and event
-			LOG.log(Level.FINE, "Publishing to " + context.getChannel() + " without CloudEvent fields", e);
-		}
-		byte[] frame = SseFrames.event(id, type, new String(bytes, UTF_8));
+		// the event the core made the envelope from
+		CloudEvent ce = context instanceof CloudEventMessageContext cem ? cem.getCloudEvent() : null;
+		byte[] frame = SseFrames.event(ce == null ? null : ce.getId(), ce == null ? null : ce.getType(), payload);
 		OutgoingBytes.Message counted = outgoing.message(frame.length);
 		for (SseClient c : set) {
 			c.offer(frame, counted);

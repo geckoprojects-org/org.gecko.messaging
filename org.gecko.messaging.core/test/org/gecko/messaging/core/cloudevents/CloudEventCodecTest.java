@@ -49,6 +49,30 @@ class CloudEventCodecTest {
 		assertThat(new String(s.data(), UTF_8)).isEqualTo("{\"a\":[1,2,{\"b\":\"\\\"q\"}]}");
 	}
 
+	/** The data goes into the envelope as bytes: with space around it, characters of several bytes, or none valid. */
+	@Test
+	void dataOfEveryKindComesBack() {
+		MessageContext json = new SimpleMessageContextBuilder().contentType("application/json").buildContext();
+		MessageContext text = new SimpleMessageContextBuilder().contentType("text/plain").buildContext();
+		for (String data : new String[] { "{\"a\":\"äöü € 😀\"}", "[\"\uFFFD\"]", "\"x\"", "7", "null" }) {
+			byte[] env = CloudEventCodec.toStructured(ce, json, ByteBuffer.wrap((" \r\n\t" + data + "\n ").getBytes(UTF_8)));
+			assertThat(new String(env, UTF_8)).endsWith("\"data\":" + data + "}");
+			assertThat(CloudEventCodec.fromStructured(env).cloudEvent().getId()).isEqualTo("1");
+		}
+		for (String data : new String[] { "ä \uFFFD 😀", " ", "a\"b\n" }) {
+			byte[] env = CloudEventCodec.toStructured(ce, text, ByteBuffer.wrap(data.getBytes(UTF_8)));
+			assertThat(new String(CloudEventCodec.fromStructured(env).data(), UTF_8)).isEqualTo(data);
+		}
+		byte[] malformed = { '"', (byte) 0xC3, '"' };
+		for (MessageContext ctx : new MessageContext[] { json, text }) {
+			byte[] env = CloudEventCodec.toStructured(ce, ctx, ByteBuffer.wrap(malformed));
+			assertThat(new String(env, UTF_8)).contains("\"data_base64\":\"");
+			assertThat(CloudEventCodec.fromStructured(env).data()).isEqualTo(malformed);
+		}
+		byte[] blank = CloudEventCodec.toStructured(ce, json, ByteBuffer.wrap("  ".getBytes(UTF_8)));
+		assertThat(new String(CloudEventCodec.fromStructured(blank).data(), UTF_8)).isEqualTo("  ");
+	}
+
 	@Test
 	void timeIsWrittenAsRfc3339() {
 		MessageContext ctx = new SimpleMessageContextBuilder().buildContext();

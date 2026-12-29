@@ -140,9 +140,12 @@ abstract class CloudEventBinding {
 
 		@Override
 		Promise<Void> publish(SimpleMessageContext ctx, ByteBuffer payload, Wire wire) throws Exception {
-			byte[] envelope = CloudEventCodec.toStructured(event(ctx), ctx, payload);
+			CloudEvent event = event(ctx);
+			byte[] envelope = CloudEventCodec.toStructured(event, ctx, payload);
 			SimpleMessageContextBuilder b = new SimpleMessageContextBuilder();
 			b.withContext(ctx);
+			// for a protocol that shows id and type outside the envelope as well
+			b.withCloudEvent(event);
 			b.contentType(CloudEventConstants.STRUCTURED_JSON_CONTENT_TYPE);
 			b.contentEncoding(null);
 			return wire.publish(b.buildSimple(), ByteBuffer.wrap(envelope));
