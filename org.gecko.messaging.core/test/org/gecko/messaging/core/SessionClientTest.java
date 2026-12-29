@@ -26,6 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
@@ -93,6 +94,26 @@ class SessionClientTest {
 		// the control subscription was made before the request failed
 		assertThat(subscriptions).hasSize(before + 1);
 		await(() -> subscriptions.get(before).isClosed());
+	}
+
+	/** The responder names the lease; it does not decide alone how long a session it left is kept. */
+	@Test
+	void aLeaseBeyondTheMaximumIsCapped() throws Exception {
+		instance.stop();
+		subscriptions.clear();
+		published.clear();
+		instance = new ByHandInstance(Map.of("maxSessionLease", LEASE), subscriptions, published, unconfirmed);
+		instance.startStandalone();
+		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
+		Promise<MessagingSession> opened = SessionClient.open(instance, instance.newBuilder().channel("s").buildMessage(),
+				instance.newBuilder().channel("s").extensionEntry(EXTENSION_SESSION_LEASE, LEASE).buildContext());
+		await(() -> published.size() == 1);
+		deliver(0, published.get(0).getCorrelationId(), "", Map.of(HEADER_SESSION, "accept", HEADER_SESSION_CHANNEL,
+				DEFAULT_REPLY_CHANNEL_PREFIX + "c", HEADER_SESSION_LEASE, 9_000_000_000_000_000_000L));
+		session = opened.getValue();
+		// nothing more is heard of the responder
+		await(() -> session.closed().isDone());
+		assertThat(session.closed().getFailure()).isInstanceOf(TimeoutException.class);
 	}
 
 	@Test
