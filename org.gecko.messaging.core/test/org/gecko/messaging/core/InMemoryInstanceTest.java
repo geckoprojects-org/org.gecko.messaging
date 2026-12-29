@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -615,6 +616,79 @@ class InMemoryInstanceTest {
 		await(() -> a.size() + b.size() == 10);
 		assertThat(a).isNotEmpty();
 		assertThat(b).isNotEmpty();
+	}
+
+	/** As on AMQP: it was dropped, although the publish had succeeded. */
+	@Test
+	void aQueueKeepsWhatNobodyReceivesYet() throws Exception {
+		InMemoryInstance i = start();
+		MessageContext q = i.newBuilder().channel("later").extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE).buildContext();
+		for (int n = 0; n < 5; n++) {
+			i.publish(i.newBuilder().withContext(q).content(ByteBuffer.wrap(("" + n).getBytes(UTF_8))).buildMessage(), null).getValue();
+		}
+		MessageContext brief = i.newBuilder().withContext(q).extensionEntry(EXTENSION_TIME_TO_LIVE, 1L).buildContext();
+		i.publish(i.newBuilder().withContext(brief).content(ByteBuffer.wrap("expired".getBytes(UTF_8))).buildMessage(), null).getValue();
+		Thread.sleep(50);
+
+		List<Message> late = collect(i.subscribe(q));
+		await(() -> late.size() == 5);
+		i.publish(i.newBuilder().withContext(q).content(ByteBuffer.wrap("5".getBytes(UTF_8))).buildMessage(), null).getValue();
+		await(() -> late.size() >= 6);
+
+		assertThat(late).extracting(InMemoryInstanceTest::text).containsExactly("0", "1", "2", "3", "4", "5");
+	}
+
+	/** A queue nobody receives from, and a subscriber that stalls the broker, held messages without end. */
+	@Test
+	void whatWaitsInTheBrokerIsBounded() throws Exception {
+		InMemoryInstance i = start(Map.of("bufferSize", 1, "queuePolicy", "BLOCK"));
+		ByteBuffer mib = ByteBuffer.allocate(1024 * 1024);
+		MessageContext q = i.newBuilder().channel("nobody").extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE).buildContext();
+		assertThat(publishesUntilRefused(i, () -> i.newBuilder().withContext(q).content(mib.duplicate()).buildMessage()))
+				.as("MiB in the queue").isBetween(60, 130);
+
+		CountDownLatch release = new CountDownLatch(1);
+		i.subscribe("stalled").forEach(m -> {
+			try {
+				release.await();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		});
+		try {
+			assertThat(publishesUntilRefused(i, () -> i.newBuilder().channel("stalled").content(mib.duplicate()).buildMessage()))
+					.as("MiB waiting for the subscriber").isBetween(60, 70);
+		} finally {
+			release.countDown();
+		}
+		// and goes on afterwards
+		List<Message> after = collect(i.subscribe("after"));
+		long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+		while (after.isEmpty() && System.nanoTime() < end) {
+			i.publish(text(i, "after", "x"), null).getFailure();
+			Thread.sleep(10);
+		}
+		assertThat(after).as("delivered again").isNotEmpty();
+	}
+
+	private static int publishesUntilRefused(InMemoryInstance i, Supplier<Message> message) throws Exception {
+		for (int n = 0; n < 300; n++) {
+			if (i.publish(message.get(), null).getFailure() != null) {
+				return n;
+			}
+		}
+		return 300;
+	}
+
+	@Test
+	void topicsMatchLevelByLevel() {
+		for (String s : new String[] { "a|a", "a/b|a/b", "+|a", "+/b|a/b", "a/+|a/b", "a/+|a/", "#|a/b", "a/#|a/b/c", "a/#|a", "+/+|/a", "/|/",
+				"a//b|a//b", "+/#|a" }) {
+			assertThat(InMemoryBroker.matches(s.split("\\|")[0], s.split("\\|")[1])).as(s).isTrue();
+		}
+		for (String s : new String[] { "a|b", "a|ab", "ab|a", "a|a/b", "a/b|a", "+|a/b", "a/+|a", "a/+|a/b/c", "a/#|b/c", "a/|a", "a|a/", "a+|ab" }) {
+			assertThat(InMemoryBroker.matches(s.split("\\|")[0], s.split("\\|")[1])).as(s).isFalse();
+		}
 	}
 
 	@Test

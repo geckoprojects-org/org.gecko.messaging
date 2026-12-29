@@ -1460,8 +1460,11 @@ counterpart of §13.5. It keeps nothing — a message reaches the sessions open 
 | Purpose | tests of messaging applications and the reference TCK run without external broker |
 
 QoS 1 and 2 are met by lossless in-process delivery; `timeToLive` applies to the kept (retained)
-message — an expired one reaches no later subscriber, others are delivered at once; `durable`
-channels last as long as the broker. No size limit. `InMemoryBroker`
+message and to one that waits in a queue — an expired one reaches no later subscriber, others are
+delivered at once; `durable` channels last as long as the broker. A message to a queue nobody
+receives from waits for the first receiver. A single message has no size limit, but what waits is
+bounded: a publish fails while 100 000 messages or 64 MiB wait for the delivering thread, or in the
+queue the message goes to. `InMemoryBroker`
 offers `dropConnections()` and `setAvailable(boolean)` for tests.
 
 ### 13.8 Typed Event Bridge (`org.gecko.messaging.typedevent`)
