@@ -732,10 +732,19 @@ instance, so slow consumers belong in an instance of their own.
 > `bufferSize` ≥ receive window and `bufferBytes` ≥ receive window × largest message.
 
 The instance therefore lowers a configured receive window to `bufferSize` (logged once at INFO)
-instead of trusting the configuration. Bytes are not adjusted for — the largest message is rarely
-the usual one, and the byte bound protects the heap: when window × `maxMessageSize` exceeds
-`bufferBytes`, that is logged once, as a WARNING if one of the three values is configured, at FINE
-for the defaults (100 × 1 MiB against 16 MiB). The effective window is `receiveWindow` of the
+instead of trusting the configuration. For bytes it depends on what is configured, when
+window × `maxMessageSize` exceeds `bufferBytes`:
+
+- the window is not configured and `bufferBytes` or `maxMessageSize` is: the window follows them,
+  `bufferBytes / maxMessageSize`, at least 1 (logged once at INFO). Who sets a large
+  `maxMessageSize` only as an upper bound for messages that are small as a rule sets the window
+  as well;
+- the window is configured: it stays, logged once as a WARNING — the byte bound protects the
+  heap, and the queue policy applies when it is reached;
+- nothing is configured: the defaults stay (100 × 1 MiB against 16 MiB, the largest message is
+  rarely the usual one), logged at FINE.
+
+The effective window is `receiveWindow` of the
 runtime DTO and of each `SubscriptionDTO` (`0` where the client sets none).
 
 | Binding | Window | Follows the buffer |

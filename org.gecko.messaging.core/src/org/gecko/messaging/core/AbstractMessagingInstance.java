@@ -476,9 +476,10 @@ public abstract class AbstractMessagingInstance {
 	/**
 	 * Returns a configured receive window, lowered to {@code bufferSize}: the broker then stops
 	 * sending before a buffer fills, and a full {@code BLOCK} buffer never holds the protocol's
-	 * thread (§8). Logged once when lowered. Bytes are not adjusted for: when the window of
-	 * messages of the largest size exceeds {@code bufferBytes}, that is logged once, as a warning
-	 * if one of the values is configured.
+	 * thread (§8). Logged once when lowered. When the window of messages of the largest size
+	 * exceeds {@code bufferBytes}: a window that is not configured follows the sizes if one of
+	 * them is ({@code bufferBytes / maxMessageSize}, at least 1); a configured window stays and
+	 * is warned about; with nothing configured the defaults stay as they are.
 	 *
 	 * @param key the configuration key of the window
 	 * @param defaultValue its default
@@ -494,7 +495,15 @@ public abstract class AbstractMessagingInstance {
 		long max = maxMessageSize();
 		if (max > 0 && window * max > config.bufferBytes()) {
 			Map<String, Object> raw = config.raw();
-			boolean chosen = raw.containsKey(key) || raw.containsKey("bufferBytes") || raw.containsKey("maxMessageSize");
+			boolean chosen = raw.containsKey(key);
+			if (!chosen && (raw.containsKey("bufferBytes") || raw.containsKey("maxMessageSize"))) {
+				// the sizes are chosen and the window is not: it follows them, as it follows
+				// bufferSize, so that the broker stops before a buffer is full by its bytes
+				int fitted = (int) Math.max(1, Math.min(window, config.bufferBytes() / max));
+				LOG.info(() -> config.name() + ": " + key + " " + window + " lowered to " + fitted + ", the messages of up to " + max
+						+ " bytes that fit into bufferBytes " + config.bufferBytes() + "; set " + key + " to choose another window");
+				return fitted;
+			}
 			LOG.log(chosen ? Level.WARNING : Level.FINE, () -> config.name() + ": " + key + " " + window + " messages of up to "
 					+ max + " bytes exceed bufferBytes " + config.bufferBytes()
 					+ ": large messages can fill a buffer before the broker stops sending, the queue policy then applies");
