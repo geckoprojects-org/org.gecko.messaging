@@ -30,6 +30,7 @@ import java.util.Collections;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
@@ -205,6 +206,39 @@ public class LoadTest extends AbstractMessagingTest {
 		assertThat(errors).as("failed requests").isEmpty();
 		assertThat(sorted).hasSize(count);
 		assertThat(reconnects).isZero();
+	}
+
+	/**
+	 * One small request after the other from an instance of its own, nothing else on the
+	 * connections: the time is that of the way, and shows what waits on it, such as small packets
+	 * held back by the system. On one connection for both sides that would be left to chance.
+	 */
+	@Test
+	void requestsOneAfterTheOther() throws Exception {
+		assumeTrue(tck.has(FEATURE_REPLY_TO_SUBSCRIPTION), "needs the reply-to whiteboard");
+		int count = (int) (200 * scale);
+		String channel = tck.channel("load", "idle");
+		ReplyToSingleSubscriptionHandler echo = (request, response) -> response.content(request.payload()).buildMessage();
+		register(ReplyToSingleSubscriptionHandler.class, echo, handlerProperties(channel));
+		awaitBound(channel);
+		List<Long> sorted = new ArrayList<>();
+		try (Sibling requester = new Sibling(tck, "requester", Map.of())) {
+			requester.awaitConnected();
+			ReplyToPublisher replyTo = requester.service(ReplyToPublisher.class);
+			for (int n = 0; n < count; n++) {
+				ByteBuffer payload = ByteBuffer.allocate(8).putLong(0, n);
+				long start = System.nanoTime();
+				ByteBuffer answer = replyTo.publishWithReply(builder().channel(channel).content(payload).buildMessage()).getValue()
+						.payload();
+				sorted.add(System.nanoTime() - start);
+				assertThat(answer.getLong(0)).isEqualTo(n);
+			}
+		}
+		Collections.sort(sorted);
+		report(String.format(Locale.ROOT, "%d requests one after the other, latency p50 %.2f ms, p99 %.2f ms, max %.2f ms", count,
+				millis(percentile(sorted, 50)), millis(percentile(sorted, 99)), millis(sorted.get(count - 1))), "count", count,
+				"p50Millis", millis(percentile(sorted, 50)), "p99Millis", millis(percentile(sorted, 99)), "maxMillis",
+				millis(sorted.get(count - 1)));
 	}
 
 	/**

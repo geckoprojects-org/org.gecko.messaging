@@ -15,18 +15,24 @@ package org.gecko.messaging.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.gecko.messaging.api.MessagingConstants.MESSAGING_NAME_PROPERTY;
 
 import java.io.IOException;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import javax.net.SocketFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 import org.gecko.messaging.api.MessagingException;
 import org.junit.jupiter.api.BeforeAll;
@@ -80,6 +86,28 @@ class TlsSettingsTest {
 		assertThat(tls.context()).isNull();
 		assertThat(tls.contextOrDefault()).isNotNull();
 		assertThat(TlsSettings.of(config("tcp://localhost:1883", Map.of())).isTls()).isFalse();
+	}
+
+	/** A client library tells TLS by the type of the factory, and connects the socket itself. */
+	@Test
+	void theSocketsSendWithoutDelay() throws Exception {
+		SocketFactory plain = TlsSettings.of(new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "t", "uri", "tcp://localhost:1")))
+				.socketFactory();
+		assertThat(plain).isNotInstanceOf(SSLSocketFactory.class);
+		SocketFactory secure = TlsSettings.of(new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "t", "uri", "ssl://localhost:1")))
+				.socketFactory();
+		assertThat(secure).isInstanceOf(SSLSocketFactory.class);
+		try (ServerSocket server = new ServerSocket(0)) {
+			for (SocketFactory f : List.of(plain, secure)) {
+				try (Socket s = f.createSocket()) {
+					s.connect(server.getLocalSocketAddress());
+					assertThat(s.getTcpNoDelay()).isTrue();
+				}
+				try (Socket s = f.createSocket("localhost", server.getLocalPort())) {
+					assertThat(s.getTcpNoDelay()).isTrue();
+				}
+			}
+		}
 	}
 
 	@Test

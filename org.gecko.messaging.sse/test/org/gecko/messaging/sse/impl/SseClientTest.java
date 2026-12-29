@@ -26,6 +26,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import org.gecko.messaging.core.outgoing.OutgoingBytes;
 import org.junit.jupiter.api.Test;
 
 import jakarta.servlet.AsyncContext;
@@ -37,6 +38,7 @@ import jakarta.servlet.WriteListener;
 class SseClientTest {
 
 	private final AtomicInteger completed = new AtomicInteger();
+	private final OutgoingBytes outgoing = new OutgoingBytes(Long.MAX_VALUE);
 
 	/** A container that holds a lock of its own while it calls the listener must not meet a writer that waits for it. */
 	@Test
@@ -50,13 +52,13 @@ class SseClientTest {
 				writing.countDown();
 				await(release);
 			}
-		}), 4, c -> closed.incrementAndGet());
+		}), 4, outgoing, c -> closed.incrementAndGet());
 		client.onWritePossible();
-		CompletableFuture<Void> publisher = CompletableFuture.runAsync(() -> client.offer(new byte[] { 1 }));
+		CompletableFuture<Void> publisher = CompletableFuture.runAsync(() -> client.offer(new byte[] { 1 }, outgoing.message(1)));
 		try {
 			assertThat(writing.await(5, TimeUnit.SECONDS)).isTrue();
 			CompletableFuture.runAsync(client::onWritePossible).get(2, TimeUnit.SECONDS);
-			CompletableFuture.runAsync(() -> client.offer(new byte[] { 2 })).get(2, TimeUnit.SECONDS);
+			CompletableFuture.runAsync(() -> client.offer(new byte[] { 2 }, outgoing.message(1))).get(2, TimeUnit.SECONDS);
 			CompletableFuture.runAsync(() -> client.onError(new IOException("gone"))).get(2, TimeUnit.SECONDS);
 			assertThat(closed).hasValue(1);
 			assertThat(completed).as("completed while a write is under way").hasValue(0);
@@ -122,14 +124,14 @@ class SseClientTest {
 				}
 			}
 		};
-		client[0] = new SseClient("c", context(out), Integer.MAX_VALUE, c -> { });
+		client[0] = new SseClient("c", context(out), Integer.MAX_VALUE, outgoing, c -> { });
 		client[0].onWritePossible();
 		List<CompletableFuture<Void>> all = new CopyOnWriteArrayList<>();
 		for (int p = 0; p < publishers; p++) {
 			int id = p;
 			all.add(CompletableFuture.runAsync(() -> {
 				for (int i = 0; i < each; i++) {
-					client[0].offer((id + ":" + i).getBytes(UTF_8));
+					client[0].offer((id + ":" + i).getBytes(UTF_8), outgoing.message(1));
 				}
 			}));
 		}
@@ -146,6 +148,7 @@ class SseClientTest {
 			assertThat(own).hasSize(each).isSorted();
 		}
 		assertThat(completed).hasValue(0);
+		assertThat(outgoing.waiting()).isZero();
 	}
 
 	private static void await(CountDownLatch latch) {

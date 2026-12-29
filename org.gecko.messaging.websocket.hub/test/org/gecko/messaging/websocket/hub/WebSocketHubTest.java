@@ -19,11 +19,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.lang.annotation.Annotation;
 import java.net.URI;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
+import org.eclipse.jetty.io.ClientConnector;
 import org.eclipse.jetty.websocket.api.Callback;
 import org.eclipse.jetty.websocket.api.Session;
 import org.eclipse.jetty.websocket.client.ClientUpgradeRequest;
@@ -35,6 +38,7 @@ import org.junit.jupiter.api.Test;
 class WebSocketHubTest {
 
 	private static final int PORT = 18190;
+	private static final long MAX_QUEUED = 256 << 10;
 
 	private final WebSocketHub hub = new WebSocketHub();
 	private final WebSocketClient client = new WebSocketClient();
@@ -94,7 +98,12 @@ class WebSocketHubTest {
 
 			@Override
 			public int maxOutgoingFrames() {
-				return 8;
+				return 64; // 4 MiB of the largest messages
+			}
+
+			@Override
+			public long maxQueuedBytes() {
+				return MAX_QUEUED;
 			}
 
 			@Override
@@ -102,6 +111,8 @@ class WebSocketHubTest {
 				return new String[] { "https://allowed.example" };
 			}
 		});
+		// fixed: the system lets a receive buffer grow to tens of MB, and nothing would wait at the hub
+		client.getHttpClient().getContainedBeans(ClientConnector.class).forEach(c -> c.setReceiveBufferSize(1 << 16));
 		client.start();
 	}
 
@@ -112,7 +123,11 @@ class WebSocketHubTest {
 	}
 
 	private Session connect(Object listener, String origin) throws Exception {
-		ClientUpgradeRequest request = new ClientUpgradeRequest(URI.create("ws://localhost:" + PORT + "/a/b"));
+		return connect("/a/b", listener, origin);
+	}
+
+	private Session connect(String path, Object listener, String origin) throws Exception {
+		ClientUpgradeRequest request = new ClientUpgradeRequest(URI.create("ws://localhost:" + PORT + path));
 		if (origin != null) {
 			request.setHeader("Origin", origin);
 		}
@@ -128,6 +143,74 @@ class WebSocketHubTest {
 		sa.sendBinary(ByteBuffer.wrap("hello".getBytes()), Callback.NOOP);
 		assertThat(a.received.poll(5, TimeUnit.SECONDS)).as("the sender too").isEqualTo("hello");
 		assertThat(b.received.poll(5, TimeUnit.SECONDS)).isEqualTo("hello");
+	}
+
+	/** Reads nothing: it demands no frame. Without these methods Jetty would read on by itself. */
+	public static final class Deaf implements Session.Listener {
+
+		@Override
+		public void onWebSocketOpen(Session session) {
+			// no demand
+		}
+
+		@Override
+		public void onWebSocketBinary(ByteBuffer payload, Callback callback) {
+			// never called
+		}
+
+	}
+
+	/**
+	 * Sessions that send and read nothing back, each within its bound of frames: together they are
+	 * bounded in bytes, and a session that reads is not the one that pays.
+	 */
+	@Test
+	void whatIsQueuedForAllSessionsIsBounded() throws Exception {
+		Collector reading = new Collector();
+		Session reader = connect("/reads", reading, null);
+		List<Session> deaf = new ArrayList<>();
+		long most = 0;
+		byte[] large = new byte[1 << 16];
+		for (int i = 0; i < 8; i++) {
+			deaf.add(connect("/deaf/" + i, new Deaf(), null));
+		}
+		// the hub may learn of a session after the client has it
+		long joined = System.currentTimeMillis() + 5000;
+		while (hub.sessions() < deaf.size() + 1 && System.currentTimeMillis() < joined) {
+			Thread.sleep(5);
+		}
+		assertThat(hub.sessions()).isEqualTo(deaf.size() + 1);
+		// far beyond what the sockets take, at most 4 MB for each session
+		for (int round = 0; round < 400; round++) {
+			for (Session s : deaf) {
+				if (s.isOpen()) {
+					s.sendBinary(ByteBuffer.wrap(large), Callback.NOOP);
+				}
+			}
+		}
+		long end = System.currentTimeMillis() + 15_000;
+		while (hub.sessions() == deaf.size() + 1 && System.currentTimeMillis() < end) {
+			most = Math.max(most, hub.queuedBytes());
+			Thread.sleep(1);
+		}
+		// what the others still send
+		for (int i = 0; i < 500; i++) {
+			most = Math.max(most, hub.queuedBytes());
+			Thread.sleep(1);
+		}
+		assertThat(hub.sessions()).as("sessions left").isLessThanOrEqualTo(deaf.size());
+		assertThat(hub.queuedBytes()).as("queued in the end").isLessThanOrEqualTo(MAX_QUEUED);
+		// not exact at every moment: a message per server thread comes on top before the check, and
+		// a session that is cut off holds its bytes a little longer. Without the limit: 32 MB
+		assertThat(most).as("the most queued at any time").isLessThan(6 << 20);
+		reader.sendBinary(ByteBuffer.wrap("still here".getBytes()), Callback.NOOP);
+		assertThat(reading.received.poll(5, TimeUnit.SECONDS)).isEqualTo("still here");
+		deaf.forEach(Session::disconnect);
+		end = System.currentTimeMillis() + 5000;
+		while (hub.queuedBytes() > 0 && System.currentTimeMillis() < end) {
+			Thread.sleep(10);
+		}
+		assertThat(hub.queuedBytes()).as("nothing is counted for sessions that are gone").isZero();
 	}
 
 	@Test

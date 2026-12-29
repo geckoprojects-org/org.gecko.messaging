@@ -199,10 +199,9 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 		if (config.password() != null) {
 			options.setPassword(config.password().toCharArray());
 		}
-		if (tls.context() != null) {
-			// client certificate and trust of the instance; the host name check of the client stays on
-			options.setSocketFactory(tls.context().getSocketFactory());
-		}
+		// client certificate and trust of the instance, and no delay of small packets; the host name
+		// check of the client stays on
+		options.setSocketFactory(tls.socketFactory());
 		client = c;
 		filters.clear();
 		leaving.clear();

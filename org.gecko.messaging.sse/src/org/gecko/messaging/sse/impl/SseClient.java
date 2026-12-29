@@ -19,6 +19,8 @@ import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.gecko.messaging.core.outgoing.OutgoingBytes;
+
 import jakarta.servlet.AsyncContext;
 import jakarta.servlet.AsyncEvent;
 import jakarta.servlet.AsyncListener;
@@ -43,8 +45,10 @@ final class SseClient implements WriteListener, AsyncListener {
 	private final ServletOutputStream out;
 	private final int maxQueued;
 	private final Consumer<SseClient> onClose;
+	private final OutgoingBytes outgoing;
+	private final OutgoingBytes.Receiver account;
 	/** Under this. */
-	private final ArrayDeque<byte[]> queue = new ArrayDeque<>();
+	private final ArrayDeque<Frame> queue = new ArrayDeque<>();
 	/** Under this. */
 	private boolean closed;
 	/** Under this: the container called onWritePossible once, non-blocking writing has begun. */
@@ -57,12 +61,18 @@ final class SseClient implements WriteListener, AsyncListener {
 	private boolean unflushed;
 	private volatile long lastWrite = System.nanoTime();
 
-	SseClient(String channel, AsyncContext async, int maxQueued, Consumer<SseClient> onClose) throws IOException {
+	private record Frame(byte[] bytes, OutgoingBytes.Message counted) {
+	}
+
+	SseClient(String channel, AsyncContext async, int maxQueued, OutgoingBytes outgoing, Consumer<SseClient> onClose)
+			throws IOException {
 		this.channel = channel;
 		this.async = async;
 		this.out = async.getResponse().getOutputStream();
 		this.maxQueued = maxQueued;
 		this.onClose = onClose;
+		this.outgoing = outgoing;
+		this.account = outgoing.receiver(this::close);
 		async.addListener(this);
 	}
 
@@ -75,8 +85,9 @@ final class SseClient implements WriteListener, AsyncListener {
 	 * Queues a frame.
 	 *
 	 * @param frame the frame
+	 * @param counted its bytes, counted once for all clients that get it
 	 */
-	void offer(byte[] frame) {
+	void offer(byte[] frame, OutgoingBytes.Message counted) {
 		boolean full;
 		synchronized (this) {
 			if (closed) {
@@ -84,7 +95,8 @@ final class SseClient implements WriteListener, AsyncListener {
 			}
 			full = queue.size() >= maxQueued;
 			if (!full) {
-				queue.add(frame);
+				account.add(counted);
+				queue.add(new Frame(frame, counted));
 			}
 		}
 		if (full) {
@@ -102,8 +114,13 @@ final class SseClient implements WriteListener, AsyncListener {
 	 */
 	void heartbeat(long silentNanos) {
 		if (System.nanoTime() - lastWrite >= silentNanos) {
-			offer(SseFrames.HEARTBEAT);
+			comment();
 		}
+	}
+
+	/** Sends a comment: the client sees that the stream is there. */
+	void comment() {
+		offer(SseFrames.HEARTBEAT, outgoing.message(SseFrames.HEARTBEAT.length));
 	}
 
 	@Override
@@ -129,7 +146,7 @@ final class SseClient implements WriteListener, AsyncListener {
 		try {
 			while (true) {
 				boolean ready = out.isReady();
-				byte[] frame = null;
+				Frame frame = null;
 				synchronized (this) {
 					if (closed) {
 						break;
@@ -151,7 +168,11 @@ final class SseClient implements WriteListener, AsyncListener {
 					unflushed = false;
 					out.flush();
 				} else {
-					out.write(frame);
+					try {
+						out.write(frame.bytes());
+					} finally {
+						account.done(frame.counted());
+					}
 					unflushed = true;
 					lastWrite = System.nanoTime();
 				}
@@ -201,9 +222,11 @@ final class SseClient implements WriteListener, AsyncListener {
 				return;
 			}
 			closed = true;
+			queue.forEach(f -> account.done(f.counted()));
 			queue.clear();
 			writing = draining;
 		}
+		account.close();
 		onClose.accept(this);
 		if (!writing) {
 			complete();

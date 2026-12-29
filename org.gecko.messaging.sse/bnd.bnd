@@ -4,6 +4,9 @@ Bundle-Description: A publish-only messaging instance for browser clients: a ser
 	channel's path open, as Server-Sent Events with the CloudEvent as data. Clients cannot send. \
 	Factory configuration org.gecko.messaging.sse.
 
+# the accounting of waiting bytes is no exported package of the core: a copy
+-conditionalpackage: org.gecko.messaging.core.outgoing
+
 -buildpath: \
 	osgi.annotation;version=latest,\
 	org.gecko.messaging.api;version=snapshot,\
@@ -18,4 +21,5 @@ Bundle-Description: A publish-only messaging instance for browser clients: a ser
 
 -testpath: \
 	assertj-core;version=latest,\
+	com.grack.nanojson;version=latest,\
 	org.osgi.util.pushstream;version=latest

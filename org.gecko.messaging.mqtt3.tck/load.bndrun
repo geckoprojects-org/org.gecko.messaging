@@ -16,5 +16,5 @@
 	org.gecko.messaging.tck.load.scale=${env;LOAD_SCALE;1},\
 	org.gecko.messaging.tck.load.payload=${env;LOAD_PAYLOAD;1024},\
 	org.gecko.messaging.tck.load.results=${env;LOAD_RESULTS;},\
-	org.gecko.messaging.tck.load.skip=${env;LOAD_SKIP;},\
+	org.gecko.messaging.tck.load.skip='${env;LOAD_SKIP;}',\
 	org.gecko.messaging.tck.filter='(osgi.messaging.name=tck-load)'

@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
+import javax.net.SocketFactory;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -142,6 +143,18 @@ public final class TlsSettings {
 	public static boolean isTls(String uri) {
 		int colon = uri == null ? -1 : uri.indexOf("://");
 		return colon > 0 && TLS_SCHEMES.contains(uri.substring(0, colon).toLowerCase(Locale.ROOT));
+	}
+
+	/**
+	 * Returns the factory of the sockets to connect with, for client libraries that take one and
+	 * do not set {@code TCP_NODELAY} themselves.
+	 *
+	 * @return a {@link javax.net.ssl.SSLSocketFactory} of {@link #contextOrDefault()} over TLS, a
+	 *         plain factory otherwise
+	 * @throws MessagingException if the JVM has no default TLS context and none is configured
+	 */
+	public SocketFactory socketFactory() {
+		return NoDelaySockets.of(tls ? contextOrDefault().getSocketFactory() : SocketFactory.getDefault());
 	}
 
 	private static String secret(MessagingConfiguration config, String store) {
