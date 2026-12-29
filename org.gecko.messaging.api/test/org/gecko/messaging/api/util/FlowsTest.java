@@ -15,6 +15,7 @@ package org.gecko.messaging.api.util;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -81,6 +82,7 @@ class FlowsTest {
 		final AtomicBoolean cancelled = new AtomicBoolean();
 		final CountDownLatch subscribed = new CountDownLatch(1);
 		volatile Flow.Subscriber<? super Integer> subscriber;
+		volatile Thread requester;
 
 		@Override
 		public void subscribe(Flow.Subscriber<? super Integer> s) {
@@ -88,6 +90,7 @@ class FlowsTest {
 			s.onSubscribe(new Flow.Subscription() {
 				@Override
 				public void request(long n) {
+					requester = Thread.currentThread();
 					requested.addAndGet(n);
 				}
 
@@ -195,6 +198,50 @@ class FlowsTest {
 		Thread.sleep(50);
 		assertThat(p.requested.get()).as("not yet").isEqualTo(1);
 		await("requested after the back-pressure", () -> p.requested.get() == 2);
+	}
+
+	/** The consumer may wait within the request, for a send window e.g.: not on the common pool. */
+	@Test
+	void aDelayedRequestIsMadeOnAThreadOfItsOwn() throws Exception {
+		Driven p = new Driven();
+		Flows.fromPublisher(p).forEachEvent(e -> e.isTerminal() ? PushEventConsumer.ABORT : 1);
+		assertThat(p.subscribed.await(5, TimeUnit.SECONDS)).isTrue();
+		p.subscriber.onNext(0);
+		await("requested after the back-pressure", () -> p.requested.get() == 2);
+		assertThat(p.requester.isVirtual()).as("a virtual thread, not " + p.requester).isTrue();
+	}
+
+	/** Without an executor a stream has a pool of its own, which one never closed keeps. */
+	@Test
+	void theStreamRunsOnThePublishersThreadsOnly() throws Exception {
+		Driven p = new Driven();
+		AtomicReference<Thread> callback = new AtomicReference<>();
+		Flows.fromPublisher(p).forEach(i -> {
+			// taken
+		}).onResolve(() -> callback.set(Thread.currentThread()));
+		assertThat(p.subscribed.await(5, TimeUnit.SECONDS)).isTrue();
+		p.subscriber.onComplete();
+		await("the end of the stream", () -> callback.get() != null);
+		assertThat(callback.get()).isSameAs(Thread.currentThread());
+	}
+
+	/** More idle subscribers than the scheduler replaces carrier threads (256). */
+	@Test
+	void idleSubscribersLeaveOtherVirtualThreadsRunning() throws Exception {
+		List<Recorder> idle = new ArrayList<>();
+		for (int i = 0; i < 300; i++) {
+			Recorder r = new Recorder(0);
+			idle.add(r);
+			Flows.toPublisher(range(1)).subscribe(r);
+		}
+		Thread.sleep(1000);
+		CountDownLatch other = new CountDownLatch(1);
+		Thread.ofVirtual().start(other::countDown);
+		try {
+			assertThat(other.await(5, TimeUnit.SECONDS)).as("another virtual thread runs").isTrue();
+		} finally {
+			idle.forEach(r -> r.subscription.cancel());
+		}
 	}
 
 	@Test

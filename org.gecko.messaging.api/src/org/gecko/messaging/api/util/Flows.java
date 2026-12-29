@@ -14,11 +14,11 @@
 package org.gecko.messaging.api.util;
 
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Flow;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.osgi.util.pushstream.PushEvent;
 import org.osgi.util.pushstream.PushEventConsumer;
@@ -42,7 +42,8 @@ import org.osgi.util.pushstream.PushStreamProvider;
  * the next request by as many milliseconds; a negative one cancels the subscription. Closing the
  * stream cancels the subscription, so that the end of a session or of a stream publish reaches
  * the application's source. The publisher's completion closes the stream, its error fails it.
- * The stream is unbuffered: it runs on the publisher's threads and starts no threads of its own.
+ * The stream is unbuffered: it runs on the publisher's threads, and so do the callbacks of its
+ * promises. Only a request delayed by back-pressure is made on a virtual thread of its own.
  * The publisher is subscribed when the stream is connected, once per connection.
  */
 public final class Flows {
@@ -127,15 +128,22 @@ public final class Flows {
 			publisher.subscribe(s);
 			return s::close;
 		};
-		return provider.buildStream(source).unbuffered().build();
+		// without an executor the provider makes a pool for each stream, which a stream never closed keeps
+		return provider.buildStream(source).unbuffered().withExecutor(Runnable::run).build();
 	}
 
-	/** The subscription of {@link #toPublisher}: consumes the stream as far as asked. */
+	/**
+	 * The subscription of {@link #toPublisher}: consumes the stream as far as asked. The consuming
+	 * thread waits on a condition, not on a monitor: a virtual thread waiting on a monitor holds
+	 * its carrier, and some hundred idle subscribers would stop every virtual thread of the JVM.
+	 */
 	private static final class StreamSubscription<T> implements Flow.Subscription {
 
 		private final PushStream<T> stream;
 		private final Flow.Subscriber<? super T> subscriber;
 		private final AtomicBoolean done = new AtomicBoolean();
+		private final ReentrantLock lock = new ReentrantLock();
+		private final Condition changed = lock.newCondition();
 		private long demand;
 		private boolean cancelled;
 
@@ -156,21 +164,8 @@ public final class Flows {
 		private long accept(PushEvent<? extends T> event) {
 			switch (event.getType()) {
 				case DATA:
-					synchronized (this) {
-						try {
-							while (demand == 0 && !cancelled) {
-								wait();
-							}
-						} catch (InterruptedException e) {
-							Thread.currentThread().interrupt();
-							cancelled = true;
-						}
-						if (cancelled) {
-							return PushEventConsumer.ABORT;
-						}
-						if (demand != Long.MAX_VALUE) {
-							demand--;
-						}
+					if (!awaitDemand()) {
+						return PushEventConsumer.ABORT;
 					}
 					try {
 						subscriber.onNext(event.getData());
@@ -189,8 +184,36 @@ public final class Flows {
 			}
 		}
 
-		private synchronized boolean isCancelled() {
-			return cancelled;
+		/** Waits until the subscriber asked for an element; {@code false} if it cancelled instead. */
+		private boolean awaitDemand() {
+			lock.lock();
+			try {
+				while (demand == 0 && !cancelled) {
+					changed.await();
+				}
+				if (cancelled) {
+					return false;
+				}
+				if (demand != Long.MAX_VALUE) {
+					demand--;
+				}
+				return true;
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				cancelled = true;
+				return false;
+			} finally {
+				lock.unlock();
+			}
+		}
+
+		private boolean isCancelled() {
+			lock.lock();
+			try {
+				return cancelled;
+			} finally {
+				lock.unlock();
+			}
 		}
 
 		private void terminate(Throwable failure) {
@@ -208,31 +231,33 @@ public final class Flows {
 		public void request(long n) {
 			if (n <= 0) {
 				// Reactive Streams 3.9
-				boolean first;
-				synchronized (this) {
-					first = !cancelled;
-				}
-				if (first && done.compareAndSet(false, true)) {
+				if (!isCancelled() && done.compareAndSet(false, true)) {
 					subscriber.onError(new IllegalArgumentException("request must be positive, was " + n));
 				}
 				cancel();
 				return;
 			}
-			synchronized (this) {
+			lock.lock();
+			try {
 				long d = demand + n;
 				demand = d < 0 ? Long.MAX_VALUE : d;
-				notifyAll();
+				changed.signalAll();
+			} finally {
+				lock.unlock();
 			}
 		}
 
 		@Override
 		public void cancel() {
-			synchronized (this) {
+			lock.lock();
+			try {
 				if (cancelled) {
 					return;
 				}
 				cancelled = true;
-				notifyAll();
+				changed.signalAll();
+			} finally {
+				lock.unlock();
 			}
 			stream.close();
 		}
@@ -280,7 +305,14 @@ public final class Flows {
 			} else if (backPressure == 0) {
 				s.request(1);
 			} else {
-				CompletableFuture.delayedExecutor(backPressure, TimeUnit.MILLISECONDS).execute(() -> {
+				// a synchronous publisher delivers within the request, and the consumer may wait: not
+				// on a pool others share
+				Thread.ofVirtual().name("flows-back-pressure").start(() -> {
+					try {
+						Thread.sleep(backPressure);
+					} catch (InterruptedException e) {
+						return;
+					}
 					if (!closed.get()) {
 						s.request(1);
 					}
