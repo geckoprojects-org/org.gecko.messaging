@@ -29,6 +29,10 @@ import jakarta.servlet.WriteListener;
  * One open stream. Frames go into a bounded queue and are written without blocking whenever the
  * container can take them; a client whose queue is full is closed, so a slow browser never holds
  * up the publisher or a thread.
+ * <p>
+ * The container is never called under the monitor: it may hold locks of its own while it calls the
+ * listener methods, which need the monitor. One thread at a time writes; what others bring
+ * meanwhile it finds in the queue.
  */
 final class SseClient implements WriteListener, AsyncListener {
 
@@ -45,7 +49,11 @@ final class SseClient implements WriteListener, AsyncListener {
 	private boolean closed;
 	/** Under this: the container called onWritePossible once, non-blocking writing has begun. */
 	private boolean started;
-	/** Under this: a frame was written, not yet flushed. */
+	/** Under this: a thread is in {@link #drain()} and writes. */
+	private boolean draining;
+	/** Under this: somebody came to drain meanwhile, the writing thread looks again. */
+	private boolean again;
+	/** Of the writing thread, handed over with {@link #draining}: written, not yet flushed. */
 	private boolean unflushed;
 	private volatile long lastWrite = System.nanoTime();
 
@@ -69,16 +77,20 @@ final class SseClient implements WriteListener, AsyncListener {
 	 * @param frame the frame
 	 */
 	void offer(byte[] frame) {
+		boolean full;
 		synchronized (this) {
 			if (closed) {
 				return;
 			}
-			if (queue.size() >= maxQueued) {
-				LOG.fine(() -> "Closing a client of " + channel + ": it does not keep up");
-				close();
-				return;
+			full = queue.size() >= maxQueued;
+			if (!full) {
+				queue.add(frame);
 			}
-			queue.add(frame);
+		}
+		if (full) {
+			LOG.fine(() -> "Closing a client of " + channel + ": it does not keep up");
+			close();
+			return;
 		}
 		drain();
 	}
@@ -105,26 +117,51 @@ final class SseClient implements WriteListener, AsyncListener {
 
 	private void drain() {
 		synchronized (this) {
-			try {
-				while (started && !closed && out.isReady()) {
-					byte[] frame = queue.poll();
-					if (frame == null) {
-						if (unflushed) {
-							unflushed = false;
-							out.flush();
+			if (!started || closed) {
+				return;
+			}
+			if (draining) {
+				again = true;
+				return;
+			}
+			draining = true;
+		}
+		try {
+			while (true) {
+				boolean ready = out.isReady();
+				byte[] frame = null;
+				synchronized (this) {
+					if (closed) {
+						break;
+					}
+					if (ready) {
+						frame = queue.poll();
+					}
+					if (frame == null && !(ready && unflushed)) {
+						if (again) {
+							// such as onWritePossible after isReady said no
+							again = false;
 							continue;
 						}
+						draining = false;
 						return;
 					}
+				}
+				if (frame == null) {
+					unflushed = false;
+					out.flush();
+				} else {
 					out.write(frame);
 					unflushed = true;
 					lastWrite = System.nanoTime();
 				}
-			} catch (IOException | IllegalStateException e) {
-				LOG.log(Level.FINE, "Closing a client of " + channel + ": writing failed", e);
-				close();
 			}
+		} catch (IOException | RuntimeException e) {
+			LOG.log(Level.FINE, "Closing a client of " + channel + ": writing failed", e);
+			close();
 		}
+		// closed while this thread was writing: close() left the end of the response to it
+		complete();
 	}
 
 	@Override
@@ -158,14 +195,22 @@ final class SseClient implements WriteListener, AsyncListener {
 
 	/** Ends the stream; the client may reconnect. */
 	void close() {
+		boolean writing;
 		synchronized (this) {
 			if (closed) {
 				return;
 			}
 			closed = true;
 			queue.clear();
+			writing = draining;
 		}
 		onClose.accept(this);
+		if (!writing) {
+			complete();
+		}
+	}
+
+	private void complete() {
 		try {
 			async.complete();
 		} catch (IllegalStateException e) {
