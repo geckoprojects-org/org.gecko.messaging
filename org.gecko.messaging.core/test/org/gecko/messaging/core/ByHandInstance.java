@@ -43,6 +43,10 @@ final class ByHandInstance extends AbstractMessagingInstance {
 	final Map<String, Integer> made = new ConcurrentHashMap<>();
 	/** The subscriptions the broker has on the current connection. */
 	final Set<SubscriptionHandle> onBroker = ConcurrentHashMap.newKeySet();
+	/** Run by each subscribe on the protocol, before it is recorded; what it throws, the subscribe throws. */
+	volatile Runnable onSubscribe;
+	/** How long each connect takes. */
+	volatile long connectMillis;
 	/** Run at the end of each connect that succeeds. */
 	volatile Runnable onConnect;
 	volatile int connects;
@@ -54,7 +58,8 @@ final class ByHandInstance extends AbstractMessagingInstance {
 			List<Deferred<Void>> unconfirmed) {
 		super("memory", new MessagingConfiguration(properties(config)),
 				List.of(FEATURE_PUBLISH_SUBSCRIBE, FEATURE_ORDERED, FEATURE_HEADERS, FEATURE_ACKNOWLEDGE, FEATURE_REPLY_TO, FEATURE_REPLY_TO_MANY,
-						FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_GENERATE_CORRELATION_ID, FEATURE_GENERATE_REPLY_CHANNEL));
+						FEATURE_REPLY_TO_SUBSCRIPTION, FEATURE_GENERATE_CORRELATION_ID, FEATURE_GENERATE_REPLY_CHANNEL,
+						FEATURE_POINT_TO_POINT));
 		this.subscriptions = subscriptions;
 		this.published = published;
 		this.unconfirmed = unconfirmed;
@@ -69,6 +74,14 @@ final class ByHandInstance extends AbstractMessagingInstance {
 
 	@Override
 	protected boolean doConnect(long timeoutMillis) throws IOException {
+		long takes = connectMillis;
+		if (takes > 0) {
+			try {
+				Thread.sleep(takes);
+			} catch (InterruptedException e) {
+				throw new IOException("interrupted", e);
+			}
+		}
 		if (!up) {
 			throw new IOException("down");
 		}
@@ -132,6 +145,10 @@ final class ByHandInstance extends AbstractMessagingInstance {
 
 	@Override
 	protected void doSubscribe(SubscriptionHandle handle) {
+		Runnable hook = onSubscribe;
+		if (hook != null) {
+			hook.run();
+		}
 		subscriptions.add(handle);
 		made.merge(System.identityHashCode(handle) + "@" + connects, 1, Integer::sum);
 		onBroker.add(handle);

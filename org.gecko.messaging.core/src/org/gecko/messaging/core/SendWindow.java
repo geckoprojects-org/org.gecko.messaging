@@ -117,6 +117,9 @@ final class SendWindow {
 	 * @param handOver hands a waiting message over once it has room
 	 * @param roomGiven called after room was given back, outside the lock
 	 */
+	/** Room was given back, or nothing waits for room anymore. */
+	private final Signal changed = new Signal();
+
 	SendWindow(String name, IntSupplier protocolLimit, IntSupplier streamLimit, int maxMessages, long maxBytes,
 			PromiseFactory promises, HandOver handOver, Runnable roomGiven) {
 		this.name = name;
@@ -156,9 +159,11 @@ final class SendWindow {
 	 * @return {@code false} if there was none in that time
 	 * @throws InterruptedException if interrupted
 	 */
-	synchronized boolean acquire(Room room, long millis) throws InterruptedException {
+	boolean acquire(Room room, long millis) throws InterruptedException {
+		long seen = changed.seen();
 		if (!tryAcquire(room)) {
-			wait(millis);
+			// not on the monitor: a virtual thread would keep its carrier while it waits
+			changed.await(seen, millis);
 			return tryAcquire(room);
 		}
 		return true;
@@ -221,8 +226,8 @@ final class SendWindow {
 			} else {
 				streamOutstanding--;
 			}
-			notifyAll();
 		}
+		changed.signal();
 		handOverWaiting();
 		roomGiven.run();
 	}
@@ -240,8 +245,8 @@ final class SendWindow {
 			waiting.clear();
 			boundedWaiting = 0;
 			boundedBytes = 0;
-			notifyAll();
 		}
+		changed.signal();
 		for (Waiting w : all) {
 			w.result().fail(new MessagingException("Messaging instance " + name + " " + reason));
 		}
@@ -323,8 +328,7 @@ final class SendWindow {
 				if (w == null || !hasRoom(w.room())) {
 					// under the lock of enqueue: a message added after this sees handingOver=false
 					handingOver = false;
-					notifyAll();
-					return;
+					break;
 				}
 				waiting.poll();
 				forget(w);
@@ -339,6 +343,8 @@ final class SendWindow {
 			}
 			w.result().resolveWith(p);
 		}
+		// nothing waits anymore: a stream may take room again
+		changed.signal();
 	}
 
 	/** Under lock: a waiting message left the queue. */

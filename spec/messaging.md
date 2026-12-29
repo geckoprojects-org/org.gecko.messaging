@@ -104,11 +104,16 @@ registers a reply-to handler whose `osgi.messaging.target` selects the instance.
 3. `start` registers the services (§2.3), opens the `ConnectionListener` tracker and, if
    `replyToSubscription` is announced, the reply-to whiteboard, then schedules the first connect
    attempt immediately.
-4. `stop` (deactivation) closes the whiteboard, fires `CLOSED`, unregisters the services, fails
-   waiting reply-to exchanges, closes every subscription stream (normal close event), disconnects
-   and releases all threads.
+4. `stop` (deactivation) closes the whiteboard, fails waiting reply-to exchanges and takes the
+   subscriptions of the instance itself (reply channels, sessions) off the broker, fires
+   `CLOSED`, unregisters the services, closes every subscription stream (normal close event),
+   disconnects and releases all threads. The subscriptions of the application are not
+   unsubscribed on the broker: a session the broker keeps (MQTT `cleanStart=false`) keeps them,
+   which is what it is kept for; the generated reply channels are new with each start and would
+   pile up in it.
 
-Threads: one scheduler thread (connect attempts, timeouts), at most `workerThreads` delivery
+Threads: one scheduler thread (timeouts), one thread for the time of a connect attempt, so
+that no timeout runs late while the instance connects, at most `workerThreads` delivery
 threads, which run the subscription streams and the handlers, and one thread for promise
 callbacks and connection events, started on demand — all time out after 30 s idle. With
 `workerThreads=virtual` delivery runs on a virtual thread per task. An implementation MUST NOT
@@ -176,6 +181,7 @@ activation and not the first call that needs it: `connectTimeout`, `replyTimeout
 `bufferBytes`, `publishWindow`, `publishAwaitMessages`, `publishAwaitBytes`, `sessionLease`,
 `minSessionLease`, `maxSessionLease` at least 1; `publishAwaitConnection`, `maxSessions` at least 0;
 `workerThreads` a number from 1 or `virtual`; `queuePolicy` one of its three names;
+`streamPublishFailures` `stop` or `continue`;
 `cloudEvents.acceptPlain`, `streamPublishAwaitConnection` `true` or `false`. Names of values are
 read without regard to case, in every locale. An entry of `replyToAllowed` or
 `sessionChannelAllowed` that is empty counts as not given; without any entry the default applies.
@@ -544,7 +550,13 @@ of its context or with the given context.
   from one channel or broker to another, throttled end to end: with §8 the source acknowledges a
   message only once the relay has taken it.
 - **Threads.** Room in the window is made by promise callbacks, which run on a thread of their
-  own, apart from the workers: a stream delivered by the workers cannot wait for itself.
+  own, apart from the workers: a stream delivered by the workers cannot wait for itself. A
+  stream published in a promise callback or a connection listener of the instance is delivered
+  on that very thread: as long as there is room it goes out, and when it would have to wait, for
+  room or for the connection, it fails with a `MessagingException` instead of waiting for
+  ever and holding every callback of the instance with it. Such a stream is published on
+  another thread. On virtual workers nothing waits on a monitor (window, connection, buffer):
+  any number of them may wait without holding the others up.
 
 TCK: `StreamPublishTest`; load profiles `aStreamPublishedAtFullSpeedStaysWithinTheWindow` and
 `requestsWithAStreamOfResponses` (§15.6); core `SendWindowTest`;
@@ -1368,7 +1380,7 @@ subscriptions may receive it twice.
 | Protocol / factory PID | `websocket` / `org.gecko.messaging.websocket` |
 | Client | Jetty 12 WebSocket client |
 | Model | raw WebSocket; channel `a/b` of base `ws://host/m` is the WebSocket `ws://host/m/a/b`; a hub relays every message of a path to all sessions of the path, **including the sender** |
-| Sessions | one per channel in use (publish and receive) plus one control session on the base URI; the loss of any session triggers reconnect and restore; every session pinged each `keepAliveInterval` |
+| Sessions | one per channel in use (publish and receive) plus one control session on the base URI; the loss of any session triggers reconnect and restore; every session pinged each `keepAliveInterval`; a control session that hears nothing from the hub for two intervals is taken as lost (the idle timeout does not see a line that is dead without a word: every ping written counts as activity) |
 | Channels | relative path; empty, `.` and `..` segments refused with `MessagingException`; no wildcards, no queues |
 | Frames | sent as binary; received text frames taken as UTF-8 bytes |
 | Features | `publishSubscribe`, `autoCreate`; content type, headers and reply-to only with structured CloudEvents; binary CloudEvents refused |
@@ -1552,7 +1564,7 @@ HTTP runtime's idle timeout.
 
 | Value | Behaviour |
 |---|---|
-| `authorizer` (default) | every request is decided by an `SseAuthorizer` service (`authorize(instance, channel, request)`), selected with `authorizer.target`; none bound: `503`; refused or failed: `403` |
+| `authorizer` (default) | every request is decided by an `SseAuthorizer` service (`authorize(instance, channel, request)`), selected with `authorizer.target`; none bound: `503`; refused or failed: `403`. A stream is decided when it opens; when the authorizer goes or another takes its place, the open streams end, and a client that asks again (an `EventSource` does by itself) is decided anew. An authorizer whose decisions run out with time (a token that expires) ends such streams itself, by going and coming back, or keeps the lifetime of its tokens short |
 | `gateway` | the instance checks nothing and trusts the gateway in front of it; logged as warning at start. The HTTP runtime must be reachable through the gateway only (e.g. bound to `localhost`) |
 
 | Key | Default | Meaning |

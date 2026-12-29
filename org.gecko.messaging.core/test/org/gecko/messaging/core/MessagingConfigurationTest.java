@@ -121,6 +121,7 @@ class MessagingConfigurationTest {
 		wrong.put("sessionLease", 0);
 		wrong.put("cloudEvents.acceptPlain", "yes");
 		wrong.put("queuePolicy", "LATEST");
+		wrong.put("streamPublishFailures", "skip");
 		wrong.put("workerThreads", "many");
 		wrong.forEach((key, value) -> assertThatThrownBy(() -> config(Map.of("osgi.messaging.name", "x", key.trim(), value)))
 				.as("%s=%s", key, value).isInstanceOf(MessagingException.class).hasMessageContaining(key.trim()));

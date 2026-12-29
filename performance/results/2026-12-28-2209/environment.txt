@@ -1,0 +1,8 @@
+date: 2026-12-28T22:09:14+01:00
+commit: 5c12446
+machine: 16 cores, Intel(R) Core(TM) Ultra 9 285H
+java: openjdk version "21.0.13.1" 2026-11-17
+test cores: 4-7, broker cores: not pinned
+scale: 1, payload: 1024
+load average at start: 0.77 1.23 1.39
+load average at end: 1.05 1.10 1.06

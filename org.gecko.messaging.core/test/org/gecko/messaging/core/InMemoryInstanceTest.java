@@ -1083,9 +1083,9 @@ class InMemoryInstanceTest {
 
 	@Test
 	void anUnknownStreamFailureModeIsRefused() throws Exception {
-		InMemoryInstance i = start(Map.of("streamPublishFailures", "ignore"));
-		PushStream<Message> stream = new PushStreamProvider().streamOf(Stream.of(text(i, "x", "m")));
-		assertThat(i.publish(stream, null).getFailure()).isInstanceOf(MessagingException.class);
+		// at activation, not with the first stream
+		assertThatThrownBy(() -> start(Map.of("streamPublishFailures", "ignore"))).isInstanceOf(MessagingException.class)
+				.hasMessageContaining("streamPublishFailures");
 	}
 
 

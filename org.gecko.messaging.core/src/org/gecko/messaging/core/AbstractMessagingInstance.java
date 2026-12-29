@@ -32,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
@@ -123,6 +124,10 @@ public abstract class AbstractMessagingInstance {
 	 * workers, so that handlers blocking the workers never hold back what releases them.
 	 */
 	private final ThreadPoolExecutor callbacks;
+	/** The connect attempts: one thread, started on demand, apart from the scheduler and its timers. */
+	private final ThreadPoolExecutor connector;
+	/** The one thread of {@link #callbacks} at this time. */
+	private volatile Thread callbackThread;
 	private final SerialExecutor events;
 	protected final PromiseFactory promises;
 	private final PushStreamProvider pushStreams = new PushStreamProvider();
@@ -144,7 +149,7 @@ public abstract class AbstractMessagingInstance {
 	/** Single publishes waiting for the connection, {@code publishAwaitConnection}. */
 	private final PublishWait publishWait;
 	/** Stream publishes waiting for the connection wait on it, {@code streamPublishAwaitConnection}. */
-	private final Object connectedSignal = new Object();
+	private final Signal connectedSignal = new Signal();
 	private final CloudEventBinding.Wire wire = this::publishOnWire;
 
 	private final ReconnectBackoff backoff;
@@ -159,7 +164,7 @@ public abstract class AbstractMessagingInstance {
 	 * The state before {@code CONNECTED} while the subscriptions are restored and nobody was told
 	 * about the connection yet, else {@code null}; under stateLock.
 	 */
-	private ConnectionState unannounced;
+	private volatile ConnectionState unannounced;
 	private boolean everConnected;
 	private boolean stopped;
 	private int attempt;
@@ -232,6 +237,9 @@ public abstract class AbstractMessagingInstance {
 		this.scheduler.setKeepAliveTime(30, TimeUnit.SECONDS);
 		this.scheduler.allowCoreThreadTimeOut(true);
 		this.scheduler.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+		// one attempt after the other, on a thread that is there only while the instance connects
+		this.connector = new ThreadPoolExecutor(0, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+				threads("msg-" + name + "-connect"));
 		if (config.virtualWorkers()) {
 			// a virtual thread per task: a handler that blocks holds back no other; the buffers and
 			// the in-flight limits of the handlers bound the tasks
@@ -243,8 +251,12 @@ public abstract class AbstractMessagingInstance {
 			pool.allowCoreThreadTimeOut(true);
 			this.workers = pool;
 		}
-		this.callbacks = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
-				threads("msg-" + name + "-callbacks"));
+		ThreadFactory callbackThreads = threads("msg-" + name + "-callbacks");
+		this.callbacks = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
+			Thread t = callbackThreads.newThread(r);
+			callbackThread = t;
+			return t;
+		});
 		this.callbacks.allowCoreThreadTimeOut(true);
 		this.events = new SerialExecutor(callbacks);
 		this.promises = new PromiseFactory(callbacks, scheduler);
@@ -580,7 +592,7 @@ public abstract class AbstractMessagingInstance {
 		osgi = binding;
 		binding.open();
 		synchronized (stateLock) {
-			pendingConnect = scheduler.schedule(this::connectAttempt, 0, TimeUnit.MILLISECONDS);
+			pendingConnect = scheduler.schedule(this::startConnectAttempt, 0, TimeUnit.MILLISECONDS);
 		}
 	}
 
@@ -593,7 +605,9 @@ public abstract class AbstractMessagingInstance {
 		synchronized (stateLock) {
 			// with the state: the listener hears every change after the state it is told here
 			listeners.add(listener);
-			ConnectionEvent current = new ConnectionEvent(config.name(), null, state, false, false, System.currentTimeMillis(), null);
+			// while the subscriptions are restored the connection is not announced yet, and may never be
+			ConnectionEvent current = new ConnectionEvent(config.name(), null, getConnectionState(), false, false,
+					System.currentTimeMillis(), null);
 			events.execute(() -> notifyListener(listener, current));
 		}
 	}
@@ -613,7 +627,7 @@ public abstract class AbstractMessagingInstance {
 	public void startStandalone() {
 		prepare();
 		synchronized (stateLock) {
-			pendingConnect = scheduler.schedule(this::connectAttempt, 0, TimeUnit.MILLISECONDS);
+			pendingConnect = scheduler.schedule(this::startConnectAttempt, 0, TimeUnit.MILLISECONDS);
 		}
 	}
 
@@ -639,6 +653,7 @@ public abstract class AbstractMessagingInstance {
 				LOG.log(Level.FINE, "Closing the reply-to whiteboard failed", e);
 			}
 		}
+		leaveInternal();
 		leaveQueues();
 		setState(ConnectionState.CLOSED, false, false, null);
 		publishWait.failAll("is stopped");
@@ -666,8 +681,27 @@ public abstract class AbstractMessagingInstance {
 			binding.closeListeners();
 		}
 		scheduler.shutdownNow();
+		connector.shutdownNow();
 		shutdown(workers);
 		shutdown(callbacks);
+	}
+
+	/**
+	 * Ends the subscriptions of the instance itself while the connection still stands, so that
+	 * they are taken off the broker: reply channels are generated anew with each start, and a
+	 * session the broker keeps would collect one more with each restart. The subscriptions of the
+	 * application are not unsubscribed: they are what such a session is kept for.
+	 */
+	private void leaveInternal() {
+		replyTo.close();
+		if (state != ConnectionState.CONNECTED) {
+			return;
+		}
+		for (SubscriptionHandle h : new ArrayList<>(subscriptions)) {
+			if (h.isInternal()) {
+				closeSubscription(h, null);
+			}
+		}
 	}
 
 	/**
@@ -740,6 +774,19 @@ public abstract class AbstractMessagingInstance {
 	}
 
 	// ------------------------------------------------------------------ connection
+
+	/**
+	 * On the scheduler: hands the attempt to the thread of the connects. An attempt takes up to
+	 * {@code connectTimeout} and then restores every subscription; on the scheduler the reply
+	 * timeouts, the expiry of waiting publishes, session leases and pings would run late by that.
+	 */
+	private void startConnectAttempt() {
+		try {
+			connector.execute(this::connectAttempt);
+		} catch (RejectedExecutionException e) {
+			// stopped
+		}
+	}
 
 	private void connectAttempt() {
 		synchronized (stateLock) {
@@ -875,7 +922,7 @@ public abstract class AbstractMessagingInstance {
 			if (!backoff.exhausted(failedInARow)) {
 				long delay = backoff.delay(attempt, ThreadLocalRandom.current().nextDouble());
 				attempt++;
-				pendingConnect = scheduler.schedule(this::connectAttempt, delay, TimeUnit.MILLISECONDS);
+				pendingConnect = scheduler.schedule(this::startConnectAttempt, delay, TimeUnit.MILLISECONDS);
 				return;
 			}
 		}
@@ -946,9 +993,7 @@ public abstract class AbstractMessagingInstance {
 
 	/** Wakes the stream publishes waiting for the connection. */
 	private void signalConnected() {
-		synchronized (connectedSignal) {
-			connectedSignal.notifyAll();
-		}
+		connectedSignal.signal();
 	}
 
 	/**
@@ -958,14 +1003,15 @@ public abstract class AbstractMessagingInstance {
 	 * @throws InterruptedException if interrupted
 	 */
 	boolean awaitConnected() throws InterruptedException {
-		synchronized (connectedSignal) {
-			while (!ready) {
-				if (state == ConnectionState.CLOSED || isStopped()) {
-					return false;
-				}
-				connectedSignal.wait(100);
+		while (true) {
+			long seen = connectedSignal.seen();
+			if (ready) {
+				return true;
 			}
-			return true;
+			if (state == ConnectionState.CLOSED || isStopped()) {
+				return false;
+			}
+			connectedSignal.await(seen, 100);
 		}
 	}
 
@@ -977,12 +1023,15 @@ public abstract class AbstractMessagingInstance {
 	private void setState(ConnectionState newState, boolean reconnect, boolean sessionPresent, Throwable cause) {
 		ConnectionState old;
 		synchronized (stateLock) {
-			old = state;
-			if (old == newState) {
-				return;
-			}
+			// what the listeners were told last
+			old = unannounced != null ? unannounced : state;
+			unannounced = null;
+			boolean same = old == newState;
 			state = newState;
 			ready = false;
+			if (same) {
+				return;
+			}
 			fire(old, newState, reconnect, sessionPresent, cause);
 		}
 	}
@@ -1011,7 +1060,10 @@ public abstract class AbstractMessagingInstance {
 
 	/** @return the current connection state */
 	public ConnectionState getConnectionState() {
-		return state;
+		// connected, but the subscriptions are not restored and nobody was told yet: if the
+		// connection is lost meanwhile the state goes back without an event
+		ConnectionState before = unannounced;
+		return before != null ? before : state;
 	}
 
 	/** @return the instance name */
@@ -1250,7 +1302,7 @@ public abstract class AbstractMessagingInstance {
 			return promises.failed(new MessagingException("streamPublishFailures must be stop or continue, not " + streamFailures()));
 		}
 		StreamPublish publish = new StreamPublish(this, context, streamFailures(),
-				config.bool("streamPublishAwaitConnection", false), promises.deferred());
+				config.bool("streamPublishAwaitConnection", false), promises.deferred(), messages::close);
 		messages.forEachEvent(publish);
 		return publish.promise();
 	}
@@ -1282,6 +1334,8 @@ public abstract class AbstractMessagingInstance {
 	static final int STOPPED = 1;
 	/** {@link #acquireSend()}: the instance did not connect within {@code publishAwaitConnection}. */
 	static final int NOT_CONNECTED = 2;
+	/** {@link #acquireSend()}: there is no room, and the caller is the thread that would make it. */
+	static final int ON_CALLBACKS = 3;
 
 	/**
 	 * Waits for room in the send window for a message of a stream publish. Streams go last: with
@@ -1293,6 +1347,14 @@ public abstract class AbstractMessagingInstance {
 	 */
 	int acquireSend() throws InterruptedException {
 		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(publishWait.timeout());
+		if (Thread.currentThread() == callbackThread) {
+			// in a promise callback or a connection listener of this instance: room is given
+			// back and connections are announced on this very thread, waiting here never ends
+			if (isStopped()) {
+				return STOPPED;
+			}
+			return ready && !publishWait.hasWaiting() && sendWindow.tryAcquire(Room.STREAM) ? ACQUIRED : ON_CALLBACKS;
+		}
 		while (true) {
 			if (isStopped()) {
 				return STOPPED;
@@ -1303,10 +1365,9 @@ public abstract class AbstractMessagingInstance {
 					if (System.nanoTime() - deadline >= 0) {
 						return NOT_CONNECTED;
 					}
-					synchronized (connectedSignal) {
-						if (!ready && !isStopped()) {
-							connectedSignal.wait(100);
-						}
+					long seen = connectedSignal.seen();
+					if (!ready && !isStopped()) {
+						connectedSignal.await(seen, 100);
 					}
 					continue;
 				}
@@ -1588,18 +1649,31 @@ public abstract class AbstractMessagingInstance {
 			throw new MessagingException("Messaging instance " + config.name() + " is " + (stopped ? "stopped" : "closed"));
 		}
 		// while a connection is being made the restore after it subscribes what is in the set
+		Exception lost = null;
 		if (state == ConnectionState.CONNECTED && connecting.readLock().tryLock()) {
 			try {
 				if (state == ConnectionState.CONNECTED) {
 					subscribeOnce(h);
 				}
 			} catch (Exception e) {
-				subscriptions.remove(h);
-				h.markClosed();
-				throw e;
+				if (state == ConnectionState.CONNECTED && linkUp()) {
+					// refused on a standing connection
+					subscriptions.remove(h);
+					h.markClosed();
+					throw e;
+				}
+				// the connection broke under it: as one made while not connected, it stays and
+				// the next connect makes it
+				lost = e;
 			} finally {
 				connecting.readLock().unlock();
 			}
+		}
+		if (lost != null) {
+			Exception cause = lost;
+			LOG.log(Level.FINE, () -> "Connection lost while subscribing " + h + ": " + cause);
+			// the protocol may report the loss later (then ignored) or never
+			connectionLost(cause);
 		}
 		return h;
 	}
@@ -1645,6 +1719,12 @@ public abstract class AbstractMessagingInstance {
 		}
 		for (AcknowledgeSupport open : new ArrayList<>(h.openAcknowledgements)) {
 			open.abandoned();
+		}
+		SubscriptionBuffer buffer = h.sink().buffer();
+		if (buffer != null && h.isQueue()) {
+			// what the application never saw went back to the queue just now, for another
+			// receiver: delivered here as well it would be processed twice
+			buffer.dropHandedBack();
 		}
 		h.sink().closed(failure);
 	}
@@ -1723,7 +1803,7 @@ public abstract class AbstractMessagingInstance {
 		dto.protocols = new String[] { protocol };
 		dto.features = features.asSet().toArray(new String[0]);
 		dto.connectionURI = config.displayUri();
-		dto.connectionState = state.name();
+		dto.connectionState = getConnectionState().name();
 		synchronized (stateLock) {
 			dto.reconnects = reconnects;
 		}

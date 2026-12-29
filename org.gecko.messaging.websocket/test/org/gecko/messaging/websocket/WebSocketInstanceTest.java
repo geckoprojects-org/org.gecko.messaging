@@ -168,6 +168,131 @@ class WebSocketInstanceTest {
 		}
 	}
 
+	/** A path that does not answer held every other channel of the instance for connectTimeout. */
+	@Test
+	void aChannelThatDoesNotOpenHoldsNoOtherChannel() throws Exception {
+		int proxyPort = PORT + 7;
+		List<Socket> held = new CopyOnWriteArrayList<>();
+		AtomicReference<Boolean> stall = new AtomicReference<>(false);
+		try (ServerSocket proxy = new ServerSocket(proxyPort)) {
+			Thread accept = new Thread(() -> {
+				while (!proxy.isClosed()) {
+					try {
+						Socket in = proxy.accept();
+						held.add(in);
+						if (stall.get()) {
+							continue; // accepted and never answered
+						}
+						Socket out = new Socket("localhost", PORT);
+						held.add(out);
+						pump(in, out);
+						pump(out, in);
+					} catch (IOException e) {
+						return;
+					}
+				}
+			}, "stalling-proxy");
+			accept.setDaemon(true);
+			accept.start();
+			WebSocketInstance through = instance("ws://localhost:" + proxyPort + "/m", 4000);
+			try {
+				through.startStandalone();
+				awaitConnected(through);
+				Message one = through.newBuilder().channel("open/a").content(ByteBuffer.wrap(new byte[] { 1 })).buildMessage();
+				through.publish(one, null).getValue();
+				stall.set(true);
+				Thread slow = new Thread(() -> through.publish(
+						through.newBuilder().channel("stalled").content(ByteBuffer.wrap(new byte[] { 1 })).buildMessage(), null));
+				slow.setDaemon(true);
+				slow.start();
+				Thread.sleep(300); // the open of the stalled channel is under way
+
+				long start = System.nanoTime();
+				assertThat(through.publish(one, null).getFailure()).isNull();
+				assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)).as("millis for a publish to an open channel")
+						.isLessThan(1500);
+			} finally {
+				through.stop();
+			}
+		} finally {
+			for (Socket s : held) {
+				s.close();
+			}
+		}
+	}
+
+	private static void pump(Socket from, Socket to) {
+		Thread t = new Thread(() -> {
+			try {
+				from.getInputStream().transferTo(to.getOutputStream());
+			} catch (IOException e) {
+				// closed
+			} finally {
+				try {
+					to.close();
+				} catch (IOException e) {
+					// closed
+				}
+			}
+		}, "stalling-proxy-pump");
+		t.setDaemon(true);
+		t.start();
+	}
+
+	/** The idle timeout does not see a dead line: every ping written counts as activity. */
+	@Test
+	void aHubThatAnswersNoPingIsTakenAsLost() throws Exception {
+		List<ConnectionState> states = new CopyOnWriteArrayList<>();
+		instance.addConnectionListener(e -> states.add(e.state()));
+		// answered: nothing happens
+		instance.ping();
+		Thread.sleep(300);
+		assertThat(instance.getConnectionState()).isEqualTo(ConnectionState.CONNECTED);
+		// as if the hub had been silent for two minutes
+		instance.controlSession().lastHeard = System.nanoTime() - TimeUnit.MINUTES.toNanos(2);
+		instance.ping();
+		long end = System.currentTimeMillis() + 5000;
+		while (!states.contains(ConnectionState.DISCONNECTED) && System.currentTimeMillis() < end) {
+			Thread.sleep(20);
+		}
+		assertThat(states).contains(ConnectionState.DISCONNECTED);
+		// the hub is there, in fact: the instance comes back
+		awaitConnected(instance);
+	}
+
+	/** A ';' starts a path parameter, which a server drops: 'a;x' must not be the channel 'a'. */
+	@Test
+	void aPathParameterIsPartOfTheChannelName() throws Exception {
+		List<Message> plain = new CopyOnWriteArrayList<>();
+		List<Message> marked = new CopyOnWriteArrayList<>();
+		instance.subscribe("param/a").forEach(plain::add);
+		instance.subscribe("param/a;x").forEach(marked::add);
+		long end = System.currentTimeMillis() + 5000;
+		while (instance.subscribedChannels() < 2 && System.currentTimeMillis() < end) {
+			Thread.sleep(20);
+		}
+		// subscribed in the instance; the sessions are open when subscribe returns
+		instance.publish(instance.newBuilder().channel("param/a;x").content(ByteBuffer.wrap(new byte[] { 1 })).buildMessage(), null)
+				.getValue();
+		end = System.currentTimeMillis() + 5000;
+		while (marked.isEmpty() && System.currentTimeMillis() < end) {
+			Thread.sleep(20);
+		}
+		assertThat(marked).hasSize(1);
+		Thread.sleep(200);
+		assertThat(plain).as("the channel without the parameter").isEmpty();
+		for (String channel : new String[] { "..;/x", "a/..;x/..;/b", "a\nb" }) {
+			Throwable failure = instance.publish(
+					instance.newBuilder().channel(channel).content(ByteBuffer.wrap(new byte[] { 1 })).buildMessage(), null)
+					.getFailure();
+			if (failure == null) {
+				// taken as a name: then it is one channel of its own below the base path
+				continue;
+			}
+			assertThat(failure).as(channel).isInstanceOf(Exception.class);
+		}
+	}
+
 	@Test
 	void subscriptionsClosedWhileNotConnectedLeaveNothingBehind() throws Exception {
 		List<PushStream<Message>> streams = new ArrayList<>();

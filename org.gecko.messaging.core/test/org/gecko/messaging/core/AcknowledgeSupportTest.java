@@ -14,10 +14,13 @@
 package org.gecko.messaging.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.gecko.messaging.api.MessagingConstants.EXTENSION_CHANNEL_TYPE;
+import static org.gecko.messaging.api.MessagingConstants.CHANNEL_TYPE_QUEUE;
 
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.gecko.messaging.api.Message;
@@ -80,6 +83,57 @@ class AcknowledgeSupportTest {
 		assertThat(acknowledged).as("accepted, as the function decided").hasValue(5);
 		assertThat(handle.openAcknowledgements).isEmpty();
 		assertThat(received).as("a failed decision keeps the message from the stream").isEmpty();
+	}
+
+	/** Handed back to the queue for another receiver and delivered here as well: processed twice. */
+	@Test
+	void whatAnEndedQueueSubscriptionHandsBackIsNotDeliveredToo() throws Exception {
+		instance = new ByHandInstance(Map.of(), subscriptions, new CopyOnWriteArrayList<>(), new CopyOnWriteArrayList<>());
+		instance.startStandalone();
+		long end = System.currentTimeMillis() + 5000;
+		while (instance.getConnectionState() != ConnectionState.CONNECTED && System.currentTimeMillis() < end) {
+			Thread.sleep(5);
+		}
+		MessageContext ctx = instance.newBuilder().channel("q").extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE)
+				.buildContext();
+		List<Message> received = new CopyOnWriteArrayList<>();
+		CountDownLatch go = new CountDownLatch(1);
+		instance.subscribe(ctx).forEach(m -> {
+			received.add(m);
+			try {
+				go.await();
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		});
+		SubscriptionHandle handle = subscriptions.get(0);
+		AtomicInteger handedBack = new AtomicInteger();
+		for (int i = 0; i < 4; i++) {
+			handle.deliver(new SimpleMessageContextBuilder().channel("q").buildSimple(), new byte[] { (byte) i }, new Acknowledger() {
+				@Override
+				public void acknowledge() {
+					// the one the application has
+				}
+
+				@Override
+				public void reject(boolean requeue) {
+					if (requeue) {
+						handedBack.incrementAndGet();
+					}
+				}
+			});
+		}
+		while (received.isEmpty() && System.currentTimeMillis() < end) {
+			Thread.sleep(5);
+		}
+		assertThat(received).hasSize(1);
+
+		instance.closeSubscription(handle, null);
+		go.countDown();
+		Thread.sleep(300);
+
+		assertThat(handedBack).as("handed back to the queue").hasValueGreaterThanOrEqualTo(3);
+		assertThat(received).as("delivered here").hasSize(1);
 	}
 
 }

@@ -63,13 +63,17 @@ final class StreamPublish implements PushEventConsumer<Message> {
 	 * @param result resolved with the number of messages handed over
 	 */
 	StreamPublish(AbstractMessagingInstance instance, MessageContext context, String failures, boolean awaitConnection,
-			Deferred<Long> result) {
+			Deferred<Long> result, Runnable closeSource) {
+		this.closeSource = closeSource;
 		this.instance = instance;
 		this.context = context;
 		this.skipFailures = "continue".equals(failures);
 		this.awaitConnection = awaitConnection;
 		this.result = result;
 	}
+
+	/** Closes the stream the messages come from. */
+	private final Runnable closeSource;
 
 	/** @return the promise of the whole stream */
 	Promise<Long> promise() {
@@ -107,6 +111,12 @@ final class StreamPublish implements PushEventConsumer<Message> {
 			fail(new MessagingException("Messaging instance " + instance.getName() + " is stopped"));
 			return ABORT;
 		}
+		if (acquired == AbstractMessagingInstance.ON_CALLBACKS) {
+			fail(new MessagingException("A stream publish of " + instance.getName() + " that has to wait (for room in the send "
+					+ "window or for the connection) cannot run in a promise callback or a connection listener of the instance: "
+					+ "that thread makes the room. Publish the stream on another thread"));
+			return ABORT;
+		}
 		outstanding.incrementAndGet();
 		Promise<Void> p = acquired == AbstractMessagingInstance.ACQUIRED ? instance.publishAcquired(message, context)
 				: instance.promises().failed(new MessagingException("Messaging instance " + instance.getName()
@@ -127,6 +137,14 @@ final class StreamPublish implements PushEventConsumer<Message> {
 			instance.streamPublishFailed();
 		} else if (f != null) {
 			fail(f);
+			// the failure came after the message was taken: the source would learn of it only
+			// with its next message, which then is taken and not published, and a source that
+			// has none stays open
+			try {
+				closeSource.run();
+			} catch (RuntimeException e) {
+				// closed already
+			}
 		} else {
 			handedOver.incrementAndGet();
 		}

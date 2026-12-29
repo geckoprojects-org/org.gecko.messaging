@@ -157,6 +157,9 @@ public final class CloudEventCodec {
 		if (specversion == null) {
 			return new Binary(null, headers);
 		}
+		if (!CloudEventConstants.SPEC_VERSION.equals(specversion.toString())) {
+			throw new MessagingException("Unsupported CloudEvents specversion " + printable(specversion));
+		}
 		Map<String, Object> ext = new LinkedHashMap<>();
 		Map<String, Object> other = new LinkedHashMap<>();
 		for (Map.Entry<String, Object> e : headers.entrySet()) {
@@ -246,7 +249,8 @@ public final class CloudEventCodec {
 		} catch (IllegalArgumentException e) {
 			throw new MessagingException("No valid CloudEvents JSON envelope: " + e.getMessage(), e);
 		}
-		if (!CloudEventConstants.SPEC_VERSION.equals(str(m.get("specversion")))) {
+		// a string, not the number 1.0
+		if (!CloudEventConstants.SPEC_VERSION.equals(m.get("specversion"))) {
 			throw new MessagingException("Unsupported CloudEvents specversion " + printable(m.get("specversion")));
 		}
 		Map<String, Object> ext = new LinkedHashMap<>();
@@ -254,31 +258,87 @@ public final class CloudEventCodec {
 			String k = e.getKey();
 			if (!CORE.contains(k) && !EXTENSION_CORRELATION_ID.equals(k) && !EXTENSION_REPLY_TO.equals(k)
 					&& !EXTENSION_CONTENT_ENCODING.equals(k) && e.getValue() != null) {
+				if (!isAttributeName(k)) {
+					// no CloudEvents attribute: any JSON key would become the name of a header
+					continue;
+				}
 				Object v = e.getValue();
+				if (v instanceof String s) {
+					line(k, s);
+				}
 				ext.put(k, v instanceof Map || v instanceof List ? Json.write(v) : v instanceof BigDecimal d ? d.doubleValue() : v);
 			}
 		}
-		SimpleCloudEvent ce = new SimpleCloudEvent(str(m.get("id")), str(m.get("source")), str(m.get("type")),
-				str(m.get("dataschema")), str(m.get("subject")), time(m.get("time")), ext);
+		SimpleCloudEvent ce = new SimpleCloudEvent(text(m, "id"), text(m, "source"), text(m, "type"), text(m, "dataschema"),
+				text(m, "subject"), time(text(m, "time")), ext);
 		if (ce.getId() == null || ce.getSource() == null || ce.getType() == null) {
 			throw new MessagingException("A CloudEvent misses id, source or type");
 		}
 		byte[] data;
 		Object d = m.get("data");
 		Object d64 = m.get("data_base64");
+		if (d64 != null && d != null) {
+			throw new MessagingException("A CloudEvent has data or data_base64, not both");
+		}
 		if (d64 != null) {
-			data = Base64.getDecoder().decode(d64.toString());
+			if (!(d64 instanceof String s64)) {
+				throw new MessagingException("The CloudEvents member 'data_base64' is no string");
+			}
+			try {
+				data = Base64.getDecoder().decode(s64);
+			} catch (IllegalArgumentException e) {
+				throw new MessagingException("The CloudEvents member 'data_base64' is no base64", e);
+			}
 		} else if (d instanceof Map || d instanceof List) {
 			data = Json.write(d).getBytes(UTF_8);
 		} else if (d instanceof String s) {
-			data = isJson(str(m.get("datacontenttype"))) ? quoted(s) : s.getBytes(UTF_8);
+			data = isJson(text(m, "datacontenttype")) ? quoted(s) : s.getBytes(UTF_8);
 		} else if (d != null) {
 			data = d.toString().getBytes(UTF_8);
 		} else {
 			data = new byte[0];
 		}
-		return new Structured(ce, str(m.get("datacontenttype")), str(m.get(EXTENSION_CORRELATION_ID)),
-				str(m.get(EXTENSION_REPLY_TO)), str(m.get(EXTENSION_CONTENT_ENCODING)), data);
+		return new Structured(ce, text(m, "datacontenttype"), text(m, EXTENSION_CORRELATION_ID), text(m, EXTENSION_REPLY_TO),
+				text(m, EXTENSION_CONTENT_ENCODING), data);
+	}
+
+	/**
+	 * An attribute that is a string by its type. Taken with {@code toString()} an object as
+	 * {@code replyto} became the reply channel {@code {a=b}}.
+	 */
+	private static String text(Map<String, Object> envelope, String name) {
+		Object v = envelope.get(name);
+		if (v == null) {
+			return null;
+		}
+		if (!(v instanceof String s)) {
+			throw new MessagingException("The CloudEvents attribute '" + name + "' is no string");
+		}
+		return line(name, s);
+	}
+
+	/** Ids, channels and header values: no control characters, however they were written in the JSON. */
+	private static String line(String name, String value) {
+		for (int i = 0; i < value.length(); i++) {
+			if (Character.isISOControl(value.charAt(i))) {
+				throw new MessagingException("The CloudEvents attribute '" + printable(name) + "' has a control character");
+			}
+		}
+		return value;
+	}
+
+	/** Lower-case letters and digits, as the CloudEvents specification names attributes. */
+	private static boolean isAttributeName(String name) {
+		if (name.isEmpty()) {
+			return false;
+		}
+		for (int i = 0; i < name.length(); i++) {
+			char c = name.charAt(i);
+			if (!(c >= 'a' && c <= 'z' || c >= '0' && c <= '9')) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** JSON data that fits into the envelope, which is one level more. */

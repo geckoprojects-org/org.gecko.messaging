@@ -100,6 +100,8 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 	private volatile ChannelSession control;
 	/** Sessions by channel. */
 	private final Map<String, ChannelSession> sessions = new ConcurrentHashMap<>();
+	/** Held while the session of a channel is opened, by the hash of the channel. */
+	private final Object[] opening = new Object[16];
 	/** Local subscriptions by channel. */
 	private final Map<String, SubscriptionGroup> subscriptions = new ConcurrentHashMap<>();
 	/** Channels with a session but no subscription, least recently published to first; under sessions. */
@@ -132,6 +134,9 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			throw new MessagingException("The 'uri' of a WebSocket instance is no valid URI", e);
 		}
 		this.keepAliveMillis = TimeUnit.SECONDS.toMillis(config.number("keepAliveInterval", 30));
+		for (int i = 0; i < opening.length; i++) {
+			opening[i] = new Object();
+		}
 		this.window = config.bufferSize();
 		this.maxPublishSessions = (int) Math.max(1, config.number("maxPublishSessions", 16));
 		this.maxMessageSize = config.number("maxMessageSize", 1 << 20);
@@ -182,7 +187,12 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		c.setConnectTimeout(timeoutMillis);
 		// the core subscribes anew what is still open; what was closed meanwhile is not on the hub
 		subscriptions.clear();
-		control = open(base, null, timeoutMillis);
+		ChannelSession c0 = open(base, null, timeoutMillis);
+		control = c0;
+		if (!c0.isOpen()) {
+			// closed by the hub between its open and here: nobody was there to be told
+			throw new MessagingException("The hub closed the session of " + getName() + " right after it opened");
+		}
 		pings = scheduler().scheduleWithFixedDelay(this::ping, keepAliveMillis, keepAliveMillis, TimeUnit.MILLISECONDS);
 		// the hub keeps no state between connections
 		return false;
@@ -234,12 +244,31 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		return c != null && c.isOpen();
 	}
 
-	private void ping() {
-		ChannelSession c = control;
-		if (c != null) {
-			c.ping();
+	/** @return the session to the base path, by which the instance knows that the hub is there */
+	ChannelSession controlSession() {
+		return control;
+	}
+
+	void ping() {
+		// a periodic task that throws once never runs again
+		try {
+			ChannelSession c = control;
+			if (c != null && c.silentFor() > 2 * keepAliveMillis) {
+				// Two pings without a pong. The idle timeout does not see this: a write that
+				// succeeds counts as activity, and on a line that is dead without a word the
+				// pings go into the socket buffer for minutes. The control session reads all
+				// the time, so its silence is the hub's
+				c.dead(new MessagingException("The hub of " + getName() + " answered no ping for "
+						+ c.silentFor() + " ms: the connection is taken as lost"));
+				return;
+			}
+			if (c != null) {
+				c.ping();
+			}
+			sessions.values().forEach(ChannelSession::ping);
+		} catch (RuntimeException e) {
+			LOG.log(Level.FINE, "WebSocket ping failed", e);
 		}
-		sessions.values().forEach(ChannelSession::ping);
 	}
 
 	private ChannelSession open(URI uri, String channel, long timeoutMillis) throws Exception {
@@ -261,18 +290,37 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 
 	/** @return the open session of a channel, connected now if there is none */
 	private ChannelSession session(String channel) throws Exception {
-		if (control == null) {
+		ChannelSession connection = control;
+		if (connection == null) {
 			throw new MessagingException("WebSocket instance " + getName() + " is not connected");
 		}
 		ChannelSession s = sessions.get(channel);
 		if (s != null && s.isOpen()) {
 			return s;
 		}
-		synchronized (sessions) {
+		// One open per channel at a time, and not under the lock of all sessions: the upgrade
+		// takes up to connectTimeout on a path that does not answer, and every other channel
+		// of the instance, and its stop, would wait for it
+		synchronized (opening[(channel.hashCode() & 0x7fffffff) % opening.length]) {
 			s = sessions.get(channel);
-			if (s == null || !s.isOpen()) {
-				s = open(channelUri(channel), channel, config.connectTimeout());
+			if (s != null && s.isOpen()) {
+				return s;
+			}
+			s = open(channelUri(channel), channel, config.connectTimeout());
+			synchronized (sessions) {
+				if (control != connection) {
+					// disconnected meanwhile: the session is of a connection that is gone, and
+					// nothing would ever close it
+					s.close();
+					throw new MessagingException("WebSocket instance " + getName() + " lost its connection while the session of channel "
+							+ channel + " was opened");
+				}
 				sessions.put(channel, s);
+			}
+			if (!s.isOpen()) {
+				// closed between its open and here, when it was in no map yet: nobody heard
+				sessions.remove(channel, s);
+				throw new MessagingException("The hub closed the session of channel " + channel + " right after it opened");
 			}
 			return s;
 		}
@@ -284,9 +332,24 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 				throw new MessagingException("A WebSocket channel is a relative path without empty, . or .. segments");
 			}
 		}
+		for (int i = 0; i < channel.length(); i++) {
+			char ch = channel.charAt(i);
+			if (ch < 0x20 || ch == 0x7f) {
+				throw new MessagingException("A WebSocket channel has no control characters");
+			}
+		}
 		String path = (base.getPath() == null ? "" : base.getPath()) + "/" + channel;
 		// the multi-argument constructor quotes what a path must not contain
-		return new URI(base.getScheme(), null, base.getHost(), base.getPort(), path, null, null);
+		URI uri = new URI(base.getScheme(), null, base.getHost(), base.getPort(), path, null, null);
+		// but not ';', which is legal in a path and starts a path parameter there: a server drops
+		// it, so that 'a;x' would be the channel 'a', and '..;' a way out of the base path
+		String channelPart = new URI(null, null, "/" + channel, null).getRawPath();
+		if (channelPart.indexOf(';') < 0) {
+			return uri;
+		}
+		String raw = uri.getRawPath();
+		String quoted = raw.substring(0, raw.length() - channelPart.length()) + channelPart.replace(";", "%3B");
+		return URI.create(base.getScheme() + "://" + uri.getRawAuthority() + quoted);
 	}
 
 	// ------------------------------------------------------------------ publish
@@ -344,17 +407,20 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 	@Override
 	protected void doSubscribe(SubscriptionHandle handle) throws Exception {
 		String channel = handle.channel();
-		// under the lock of the sessions: the group and the session of a channel change together,
-		// so that the end of the last subscription cannot take the session of a new one
+		// The group first, under the lock of the sessions: from here on neither the end of
+		// another subscription of the channel nor the limit of publish-only sessions takes its
+		// session. The session then, outside that lock: opening it can take connectTimeout
 		synchronized (sessions) {
 			subscriptions.computeIfAbsent(channel, c -> new SubscriptionGroup(false)).add(handle, 0);
 			publishOnly.remove(channel);
-			try {
-				session(channel);
-			} catch (Exception e) {
+		}
+		try {
+			session(channel);
+		} catch (Exception e) {
+			synchronized (sessions) {
 				unsubscribeLocal(handle);
-				throw e;
 			}
+			throw e;
 		}
 	}
 
@@ -391,8 +457,8 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 				if (!subscriptions.containsKey(channel)) {
 					return; // published to only: the next publish opens a session
 				}
-				session(channel);
 			}
+			session(channel);
 			long n = reopened.incrementAndGet();
 			long now = System.nanoTime();
 			boolean first = n == 1 || now - reopenWarned > TimeUnit.MINUTES.toNanos(1);
@@ -444,6 +510,8 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		private final String channel;
 		private volatile Session session;
 		private volatile boolean closing;
+		/** When the peer was last heard, a frame of any kind. */
+		volatile long lastHeard = System.nanoTime();
 		/**
 		 * Messages received and not yet taken by every subscription: the next frame is read only
 		 * while fewer than {@link #window} are, so that a slow subscriber holds the messages back
@@ -490,6 +558,20 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			}
 		}
 
+		/** @return the milliseconds since the peer was last heard */
+		long silentFor() {
+			return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastHeard);
+		}
+
+		/** The peer does not answer: the session ends without a closing handshake nobody would read. */
+		void dead(Throwable cause) {
+			Session s = session;
+			lost(cause);
+			if (s != null) {
+				s.disconnect();
+			}
+		}
+
 		void close() {
 			closing = true;
 			Session s = session;
@@ -530,16 +612,19 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 
 		@Override
 		public void onWebSocketPing(ByteBuffer payload) {
+			lastHeard = System.nanoTime();
 			demand();
 		}
 
 		@Override
 		public void onWebSocketPong(ByteBuffer payload) {
+			lastHeard = System.nanoTime();
 			demand();
 		}
 
 		@Override
 		public void onWebSocketBinary(ByteBuffer payload, Callback callback) {
+			lastHeard = System.nanoTime();
 			byte[] bytes = new byte[payload.remaining()];
 			payload.get(bytes);
 			callback.succeed();
@@ -548,6 +633,7 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 
 		@Override
 		public void onWebSocketText(String text) {
+			lastHeard = System.nanoTime();
 			received(text.getBytes(UTF_8));
 		}
 
