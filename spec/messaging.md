@@ -1347,6 +1347,12 @@ keeps the QoS the broker granted and is not lowered when that subscription ends.
 subscribe sets retain handling 1, so existing subscriptions do not receive a retained message
 again — and a later local subscription of an already subscribed filter does not receive it at all.
 
+**Small packets.** The `mqtt` and `mqtt3` bindings set `TCP_NODELAY` on their connection, with and
+without TLS. The broker has to do the same, or it holds a small packet back until the client has
+acknowledged the one before, which takes 40 ms: Mosquitto does not by default, `set_tcp_nodelay true`
+turns it on. A request and its response between two instances, measured on one machine (median):
+86 ms with neither, 43 ms with the bindings alone, 5 ms with both.
+
 ### 13.3 MQTT 3.1.1 (`mqtt3`)
 
 A binding of its own for brokers and devices without MQTT 5.

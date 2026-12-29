@@ -142,12 +142,15 @@ public abstract class TcpProxy implements BrokerControl {
 			Socket client;
 			try {
 				client = s.accept();
+				// as the client and the broker: a proxy that holds small packets back adds 40 ms
+				client.setTcpNoDelay(true);
 			} catch (IOException e) {
 				return; // closed
 			}
 			Socket broker;
 			try {
 				broker = new Socket(brokerHost, brokerPort);
+				broker.setTcpNoDelay(true);
 			} catch (IOException e) {
 				LOG.log(Level.WARNING, "The proxy cannot reach the broker " + brokerHost + ":" + brokerPort, e);
 				close(client);
