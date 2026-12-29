@@ -49,6 +49,7 @@ public abstract class TcpProxy implements BrokerControl {
 	private String brokerHost;
 	private int brokerPort;
 	private ServerSocket server;
+	private Thread acceptor;
 
 	/**
 	 * Starts listening.
@@ -127,13 +128,20 @@ public abstract class TcpProxy implements BrokerControl {
 		s.setReuseAddress(true);
 		s.bind(new InetSocketAddress("localhost", listenPort));
 		server = s;
-		Thread.ofVirtual().name("tck-proxy-accept").start(() -> accept(s));
+		// no virtual thread: with one waiting in accept, close() frees the port only once that thread ran
+		acceptor = Thread.ofPlatform().daemon().name("tck-proxy-accept").start(() -> accept(s));
 	}
 
 	private synchronized void closeServer() {
 		if (server != null) {
 			close(server);
 			server = null;
+			try {
+				// a connection it is just taking belongs to those to drop
+				acceptor.join(5_000);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
 		}
 	}
 
