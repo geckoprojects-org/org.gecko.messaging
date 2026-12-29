@@ -214,6 +214,27 @@ class SessionClientTest {
 		assertThat(received).containsExactly("v0", "v1", "v2");
 	}
 
+	/** The responder gave the place away: an empty stream would look complete. */
+	@Test
+	void aSessionThatGaveWayFailsBeforeAndAfterReceiveIsConnected() throws Exception {
+		Map<String, Object> close = Map.of(HEADER_SESSION, "close", HEADER_REPLY_ERROR, SessionResponder.NOT_CONFIRMED,
+				HEADER_SESSION_COUNT, 0);
+		String id = published.get(0).getCorrelationId();
+		deliver(0, id, "", close);
+		assertThat(session.closed().getFailure()).isInstanceOf(MessagingException.class)
+				.hasMessageContaining(SessionResponder.NOT_CONFIRMED);
+		instance.stop();
+		subscriptions.clear();
+		published.clear();
+		open("BLOCK");
+		receive(0);
+		id = published.get(0).getCorrelationId();
+		deliver(0, id, "", close);
+		assertEnded();
+		assertThat(awaitFailure()).isInstanceOf(MessagingException.class);
+		assertThat(session.closed().getFailure()).hasMessageContaining(SessionResponder.NOT_CONFIRMED);
+	}
+
 	@Test
 	void aLostValueFailsTheSession() throws Exception {
 		receive(0);

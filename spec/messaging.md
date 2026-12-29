@@ -1065,7 +1065,23 @@ nothing is shown without its group start.
 |---|---|---|
 | `sessionLease` | `10000` ms | requested lease (extension `osgi.messaging.replyTo.sessionLease`) |
 | `minSessionLease` / `maxSessionLease` | `1000` / `300000` ms | the responder keeps a lease within; the requester takes a granted one up to the larger of its own `maxSessionLease` and what it asked for |
-| `maxSessions` | `16` | open sessions per handler |
+| `maxSessions` | `16` | open sessions per handler, of all requesters together |
+
+**A full handler.** The requester chooses the lease, up to the responder's `maxSessionLease`. So that
+`open` messages sent and forgotten do not keep everybody else out for as long, a session is
+*unconfirmed* from its `accept` until the first message of its requester on C, whatever its kind.
+When an `open` finds `maxSessions` reached, the session unconfirmed for longest gives way, if that
+is longer than the responder's `sessionLease`: it ends with `close` and
+`replyerror=The session was not confirmed in time`, so that its requester does not take it for a
+complete stream. Without such a session the `open` is refused. A confirmed session never gives way,
+nor does one whose handler has yet to return its stream. A requester that asks for a lease of more
+than three times that `sessionLease` SHOULD connect `receive()` at once: until then its first message
+is the `ping` after a third of the lease.
+
+This bounds what a silent requester holds, not what a hostile one can do: one that answers each
+`accept`, or keeps sending `open`, still fills a handler. Messages carry no verified identity, so there is no
+limit per requester here. Who may send requests is for the ACL of the broker, and a
+limit per caller belongs where the caller is known, in the application.
 
 **Flow.Publisher.** `org.gecko.messaging.api.util.Flows` adapts between `PushStream` and
 `java.util.concurrent.Flow.Publisher`, for applications whose own API speaks Flow:
