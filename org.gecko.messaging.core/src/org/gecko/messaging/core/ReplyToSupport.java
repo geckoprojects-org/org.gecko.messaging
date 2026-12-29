@@ -18,7 +18,9 @@ import static org.gecko.messaging.api.MessagingConstants.*;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -79,7 +81,9 @@ final class ReplyToSupport implements ReplyToPublisher {
 	private final AtomicBoolean windowWarned = new AtomicBoolean();
 	private final Object sharedLock = new Object();
 	private String sharedChannel;
-	private SubscriptionHandle sharedHandle;
+	private volatile SubscriptionHandle sharedHandle;
+	/** The subscribe of the shared reply channel that is under way, or null. */
+	private CompletableFuture<Void> subscribing;
 
 	ReplyToSupport(AbstractMessagingInstance instance) {
 		this.instance = instance;
@@ -439,11 +443,7 @@ final class ReplyToSupport implements ReplyToPublisher {
 		}
 		try {
 			if (r.shared) {
-				synchronized (sharedLock) {
-					if (sharedHandle == null || sharedHandle.isClosed()) {
-						sharedHandle = instance.addSubscription(instance.replySubscriptionContext(r.replyTo), new Dispatcher(null), true);
-					}
-				}
+				subscribeShared(r.replyTo);
 				return null;
 			}
 			return instance.addSubscription(instance.replySubscriptionContext(r.replyTo), new Dispatcher(r.correlationId), true);
@@ -451,6 +451,53 @@ final class ReplyToSupport implements ReplyToPublisher {
 			pending.remove(r.correlationId, p);
 			throw e;
 		}
+	}
+
+	/**
+	 * Makes sure the shared reply channel is subscribed. The subscribe can take as long as the
+	 * broker takes to answer: it runs outside the lock, once, and whoever comes meanwhile waits
+	 * for its result instead of for the lock and an attempt of its own.
+	 */
+	private void subscribeShared(String replyTo) throws Exception {
+		SubscriptionHandle h = sharedHandle;
+		if (h != null && !h.isClosed()) {
+			return;
+		}
+		CompletableFuture<Void> attempt;
+		boolean mine = false;
+		synchronized (sharedLock) {
+			h = sharedHandle;
+			if (h != null && !h.isClosed()) {
+				return;
+			}
+			attempt = subscribing;
+			if (attempt == null) {
+				attempt = subscribing = new CompletableFuture<>();
+				mine = true;
+			}
+		}
+		if (!mine) {
+			try {
+				attempt.get();
+			} catch (ExecutionException e) {
+				throw new MessagingException("The reply channel " + replyTo + " could not be subscribed: " + e.getCause(), e.getCause());
+			}
+			return;
+		}
+		try {
+			h = instance.addSubscription(instance.replySubscriptionContext(replyTo), new Dispatcher(null), true);
+		} catch (Exception | Error e) {
+			synchronized (sharedLock) {
+				subscribing = null;
+			}
+			attempt.completeExceptionally(e);
+			throw e;
+		}
+		synchronized (sharedLock) {
+			sharedHandle = h;
+			subscribing = null;
+		}
+		attempt.complete(null);
 	}
 
 	private void send(Request r, SubscriptionHandle own, Pending p) {

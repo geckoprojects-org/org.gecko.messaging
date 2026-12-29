@@ -20,6 +20,9 @@ import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import org.gecko.messaging.api.Message;
@@ -85,6 +88,49 @@ class ReplyToSupportTest {
 		assertThat(subscriptions).extracting(SubscriptionHandle::channel).containsExactlyInAnyOrder(
 				published.get(0).getReplyToChannel(), published.get(1).getReplyToChannel(), published.get(2).getReplyToChannel());
 		assertThat(single.isDone() || second.isDone()).isFalse();
+	}
+
+	/** Requests that wait for the shared reply subscription wait for one subscribe, not one each in turn. */
+	@Test
+	void requestsShareOneAttemptToSubscribeTheReplyChannel() throws Exception {
+		instance = new ByHandInstance(Map.of(), subscriptions, published, new CopyOnWriteArrayList<>());
+		instance.startStandalone();
+		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
+		AtomicInteger attempts = new AtomicInteger();
+		instance.onSubscribe = () -> {
+			attempts.incrementAndGet();
+			try {
+				Thread.sleep(400);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			throw new IllegalStateException("the broker does not answer the subscribe");
+		};
+		Message request = instance.newBuilder().channel("service").content(ByteBuffer.wrap("a".getBytes(UTF_8))).buildMessage();
+		int callers = 8;
+		CountDownLatch failed = new CountDownLatch(callers);
+		long start = System.nanoTime();
+		for (int i = 0; i < callers; i++) {
+			Thread t = new Thread(() -> {
+				try {
+					instance.replyToPublisher().publishWithReply(request).getFailure();
+				} catch (Exception e) {
+					// refused at once
+				}
+				failed.countDown();
+			});
+			t.setDaemon(true);
+			t.start();
+		}
+		assertThat(failed.await(10, TimeUnit.SECONDS)).isTrue();
+		long millis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+		instance.onSubscribe = null;
+
+		assertThat(millis).as("millis until all %s callers had their failure", callers).isLessThan(1500);
+		assertThat(attempts.get()).as("attempts to subscribe").isLessThan(callers);
+		// and the next request subscribes anew
+		instance.replyToPublisher().publishWithReply(request);
+		await(() -> published.size() == 1);
 	}
 
 	/** A session the broker keeps would collect one generated reply channel with each restart. */
