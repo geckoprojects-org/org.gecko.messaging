@@ -10,6 +10,7 @@ Bundle-Description: Distributes OSGi Typed Events over a messaging instance: rou
 	org.gecko.messaging.api;version=snapshot,\
 	org.gecko.messaging.core;version=snapshot,\
 	org.osgi.framework;version=latest,\
+	org.osgi.namespace.service;version=latest,\
 	org.osgi.service.component.annotations;version=latest,\
 	org.osgi.service.typedevent;version=latest,\
 	org.osgi.util.function;version=latest,\

@@ -44,7 +44,7 @@ import com.sun.management.ThreadMXBean;
  * machine and the test runs in every build. The instance is the in-memory one, so the cost is
  * that of the core and of the in-memory broker, without a network.
  * <p>
- * The bounds are the state of 2026-12-27 with some room, not a goal: they keep the cost from
+ * The bounds are the state of 2026-12-29 with some room, not a goal: they keep the cost from
  * growing unnoticed. Whoever lowers a cost lowers its bound. Every measured value is printed as
  * a line starting with {@code COST}.
  */
@@ -110,8 +110,8 @@ class CostTest {
 		double copies = (large - small) / (double) (LARGE - SMALL);
 		print("publish and receive: %d B per message without payload, %.2f copies of the payload", small, copies);
 		// building the message, the in-memory broker, the buffer of the subscription
-		assertThat(copies).as("copies of the payload from publish to the subscriber").isLessThan(3.1);
-		assertThat(small).as("bytes allocated for a message of %d B", SMALL).isLessThan(6_000);
+		assertThat(copies).as("copies of the payload from publish to the subscriber").isLessThan(2.1);
+		assertThat(small).as("bytes allocated for a message of %d B", SMALL).isLessThan(5_000);
 	}
 
 	@Test
@@ -121,8 +121,8 @@ class CostTest {
 		double copies = (large - small) / (double) (LARGE - SMALL);
 		print("request and response: %d B per request without payload, %.2f copies of the payload", small, copies);
 		// a request and a response of the same size: two messages
-		assertThat(copies).as("copies of the payload for a request and its response").isLessThan(6.2);
-		assertThat(small).as("bytes allocated for a request of %d B and its response", SMALL).isLessThan(16_000);
+		assertThat(copies).as("copies of the payload for a request and its response").isLessThan(4.2);
+		assertThat(small).as("bytes allocated for a request of %d B and its response", SMALL).isLessThan(12_000);
 	}
 
 	@Test

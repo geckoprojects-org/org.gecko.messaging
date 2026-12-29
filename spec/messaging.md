@@ -1276,6 +1276,7 @@ no CloudEvent on an instance that takes CloudEvents only, or discarded by a full
 throttling broker are visible.
 `ChannelDTO`: `name`, `extension`, `connected` (subscribed on the broker right now).
 `ReplyToSubscriptionDTO`: `handlerService`, `requestChannel`, `replyChannel` (or `null`), `many`,
+`session`, `openSessions` (sessions of a session handler open now),
 `handledRequests`, `refusedRequests`.
 
 ---
@@ -1352,6 +1353,13 @@ without TLS. The broker has to do the same, or it holds a small packet back unti
 acknowledged the one before, which takes 40 ms: Mosquitto does not by default, `set_tcp_nodelay true`
 turns it on. A request and its response between two instances, measured on one machine (median):
 86 ms with neither, 43 ms with the bindings alone, 5 ms with both.
+
+**Subscribers that are behind.** The receive window keeps what is under way to a subscriber small;
+what it has not taken yet waits in the broker, and the broker's limit applies. Mosquitto keeps 1000
+messages per client (`max_queued_messages`) and drops the ones beyond it, at QoS 1 and 2 too. The
+publisher gets its acknowledgement nevertheless, and neither side learns of the loss; it shows only
+in the log of the broker and in `$SYS/broker/publish/messages/dropped`. Set the limit for the longest
+backlog there can be. This holds for `mqtt3` as well.
 
 ### 13.3 MQTT 3.1.1 (`mqtt3`)
 
@@ -1460,8 +1468,11 @@ counterpart of §13.5. It keeps nothing — a message reaches the sessions open 
 | Purpose | tests of messaging applications and the reference TCK run without external broker |
 
 QoS 1 and 2 are met by lossless in-process delivery; `timeToLive` applies to the kept (retained)
-message — an expired one reaches no later subscriber, others are delivered at once; `durable`
-channels last as long as the broker. No size limit. `InMemoryBroker`
+message and to one that waits in a queue — an expired one reaches no later subscriber, others are
+delivered at once; `durable` channels last as long as the broker. A message to a queue nobody
+receives from waits for the first receiver. A single message has no size limit, but what waits is
+bounded: a publish fails while 100 000 messages or 64 MiB wait for the delivering thread, or in the
+queue the message goes to. `InMemoryBroker`
 offers `dropConnections()` and `setAvailable(boolean)` for tests.
 
 ### 13.8 Typed Event Bridge (`org.gecko.messaging.typedevent`)

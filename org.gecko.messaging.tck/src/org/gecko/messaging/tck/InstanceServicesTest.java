@@ -16,6 +16,8 @@ package org.gecko.messaging.tck;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.gecko.messaging.api.MessagingConstants.*;
 
+import java.util.List;
+
 import org.gecko.messaging.api.MessageContextBuilder;
 import org.gecko.messaging.api.MessagePublisher;
 import org.gecko.messaging.api.MessageSubscription;
@@ -29,6 +31,9 @@ import org.junit.jupiter.api.Test;
 import org.osgi.framework.Constants;
 import org.osgi.framework.ServiceObjects;
 import org.osgi.framework.ServiceReference;
+import org.osgi.framework.wiring.BundleCapability;
+import org.osgi.framework.wiring.BundleRevision;
+import org.osgi.namespace.service.ServiceNamespace;
 
 /**
  * An instance provides its services with the instance properties (MSG050, MSG095, MSG060).
@@ -46,6 +51,22 @@ public class InstanceServicesTest extends AbstractMessagingTest {
 			assertThat(ref.getProperty(MESSAGING_PROVIDER_PROPERTY)).as("provider of " + type.getSimpleName()).isNotNull();
 			assertThat(ref.getProperty(MESSAGING_PROTOCOL_PROPERTY)).as("protocol of " + type.getSimpleName()).isNotNull();
 			assertThat(ref.getProperty(MESSAGING_FEATURE_PROPERTY)).as("features of " + type.getSimpleName()).isNotNull();
+		}
+	}
+
+	/** A bundle with a mandatory reference to a service resolves only if somebody announces it. */
+	@Test
+	void theBundleAnnouncesTheServicesItRegisters() {
+		for (Class<?> type : new Class<?>[] { MessagePublisher.class, MessageSubscription.class, MessageContextBuilder.class,
+				MessageServiceRuntime.class, ReplyToPublisher.class }) {
+			ServiceReference<?> ref = tck.reference(type);
+			if (ref == null) {
+				continue; // not every protocol has reply-to
+			}
+			List<BundleCapability> announced = ref.getBundle().adapt(BundleRevision.class)
+					.getDeclaredCapabilities(ServiceNamespace.SERVICE_NAMESPACE);
+			assertThat(announced).as(type.getSimpleName()).anyMatch(
+					c -> ((List<?>) c.getAttributes().get(ServiceNamespace.CAPABILITY_OBJECTCLASS_ATTRIBUTE)).contains(type.getName()));
 		}
 	}
 

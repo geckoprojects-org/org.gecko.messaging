@@ -124,7 +124,8 @@ public final class SubscriptionGroup {
 	 * Delivers a received message to the local subscriptions.
 	 *
 	 * @param context the context of the message
-	 * @param payload the payload, owned by the group from now on
+	 * @param payload the payload, not changed by anybody from now on: every subscription gets this one,
+	 *            read-only
 	 * @param broker completes or re-queues the message on the broker
 	 */
 	public void dispatch(SimpleMessageContext context, byte[] payload, Broker broker) {
@@ -149,10 +150,9 @@ public final class SubscriptionGroup {
 		};
 		for (int i = 0; i < targets.size(); i++) {
 			SubscriptionHandle h = targets.get(i);
-			byte[] own = i == targets.size() - 1 ? payload : payload.clone();
 			// completed when every receiver has taken it from its buffer and accepted it: until
 			// then the message holds a place of the broker's flow control
-			h.deliver(context, own, new Acknowledger() {
+			h.deliver(context, payload, new Acknowledger() {
 				@Override
 				public void acknowledge() {
 					done.run();

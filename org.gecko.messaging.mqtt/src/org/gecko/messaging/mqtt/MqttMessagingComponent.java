@@ -17,6 +17,7 @@ import java.util.Map;
 
 import org.gecko.messaging.core.MessagingConfiguration;
 import org.gecko.messaging.core.ProvideMessagingImplementation;
+import org.gecko.messaging.core.ProvideReplyTo;
 import org.osgi.framework.BundleContext;
 import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
@@ -26,6 +27,7 @@ import org.osgi.service.component.annotations.Deactivate;
 /**
  * One MQTT 5 messaging instance per factory configuration {@code org.gecko.messaging.mqtt}.
  */
+@ProvideReplyTo
 @ProvideMessagingImplementation(protocol = MqttInstance.PROTOCOL)
 @Component(name = "org.gecko.messaging.mqtt", configurationPolicy = ConfigurationPolicy.REQUIRE, service = {})
 public class MqttMessagingComponent {

@@ -13,7 +13,9 @@
  */
 package org.gecko.messaging.core.memory;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -25,6 +27,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.gecko.messaging.api.MessagingConstants;
 import org.gecko.messaging.core.Acknowledger;
@@ -36,7 +39,11 @@ import org.gecko.messaging.core.SubscriptionHandle;
 /**
  * A broker in the JVM. Topics follow MQTT wildcard rules ({@code +}, {@code #}); queues deliver
  * each message to one subscriber, round robin, and re-queue a rejected message once on request.
- * Deliveries run on one thread per broker, like a network would decouple them.
+ * Deliveries run on one thread per broker, like a network would decouple them. A message to a queue
+ * nobody receives from waits there for the first receiver.
+ * <p>
+ * What waits is bounded: a publish fails while {@value #MAX_WAITING} messages or
+ * {@value #MAX_WAITING_BYTES} bytes wait for the delivering thread, or in the queue it goes to.
  * <p>
  * As the reference of every feature: QoS 1 and 2 are met by an in-process delivery that does not
  * lose messages; a time-to-live applies to the kept message, the retained one (others are
@@ -48,7 +55,15 @@ public final class InMemoryBroker {
 	/** How long the delivering thread of an idle broker stays. */
 	private static final long IDLE_MILLIS = 2_000;
 
+	/** Messages that may wait for the delivering thread, and in each queue. */
+	static final int MAX_WAITING = 100_000;
+	/** Bytes that may wait for the delivering thread, and in each queue. */
+	static final long MAX_WAITING_BYTES = 64L * 1024 * 1024;
+
 	private final String name;
+	private final Backlog undelivered = new Backlog();
+	/** By channel, the queues that were used; filled and emptied by the delivering thread only. */
+	private final Map<String, Queue> queues = new ConcurrentHashMap<>();
 	private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
 	private final Map<String, Envelope> retained = new ConcurrentHashMap<>();
 	private final AtomicInteger roundRobin = new AtomicInteger();
@@ -67,6 +82,40 @@ public final class InMemoryBroker {
 		boolean expired() {
 			return expires != Long.MAX_VALUE && System.nanoTime() - expires > 0;
 		}
+	}
+
+	/** Counts what waits somewhere. */
+	private static final class Backlog {
+
+		private final AtomicInteger messages = new AtomicInteger();
+		private final AtomicLong bytes = new AtomicLong();
+
+		void add(Envelope e) {
+			messages.incrementAndGet();
+			bytes.addAndGet(e.payload().length);
+		}
+
+		void remove(Envelope e) {
+			messages.decrementAndGet();
+			bytes.addAndGet(-e.payload().length);
+		}
+
+		/** One message of any size may always wait. */
+		boolean hasRoom(int length) {
+			int n = messages.get();
+			return n == 0 || n < MAX_WAITING && bytes.get() + length <= MAX_WAITING_BYTES;
+		}
+	}
+
+	/** A message that waits in a queue. */
+	private record Waiting(Envelope envelope, int redelivery) {
+	}
+
+	/** What waits in a queue because nobody received from it. */
+	private static final class Queue {
+
+		private final Deque<Waiting> waiting = new ArrayDeque<>();
+		private final Backlog backlog = new Backlog();
 	}
 
 	/** A client connection. */
@@ -99,6 +148,8 @@ public final class InMemoryBroker {
 						delivery.execute(() -> deliver(handle, e.getValue(), 0));
 					}
 				}
+			} else if (queues.containsKey(handle.channel())) {
+				delivery.execute(() -> drain(handle.channel()));
 			}
 		}
 
@@ -110,8 +161,12 @@ public final class InMemoryBroker {
 			if (!open) {
 				throw new IllegalStateException("Connection closed");
 			}
+			Queue q = isQueue(context) ? queues.get(context.getChannel()) : null;
+			if (!undelivered.hasRoom(payload.length) || q != null && !q.backlog.hasRoom(payload.length)) {
+				throw new IllegalStateException("Too much waits for delivery on broker " + name + ", channel " + context.getChannel());
+			}
 			Long ttl = Extensions.number(context.getExtensions().get(MessagingConstants.EXTENSION_TIME_TO_LIVE));
-			// messages are delivered at once; the time-to-live counts for what is kept, the retained message
+			// the time-to-live counts for what is kept: the retained message, and what waits in a queue
 			long expires = ttl == null ? Long.MAX_VALUE : System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0, ttl));
 			Envelope e = new Envelope(context, payload, expires);
 			if (!isQueue(context) && Boolean.TRUE.equals(Extensions.bool(context.getExtensions().get(MessagingConstants.EXTENSION_RETAIN)))) {
@@ -121,7 +176,14 @@ public final class InMemoryBroker {
 					retained.put(context.getChannel(), e);
 				}
 			}
-			delivery.execute(() -> route(e, 0));
+			undelivered.add(e);
+			delivery.execute(() -> {
+				try {
+					route(e, 0);
+				} finally {
+					undelivered.remove(e);
+				}
+			});
 		}
 
 		boolean isOpen() {
@@ -222,16 +284,15 @@ public final class InMemoryBroker {
 	private void route(Envelope e, int redelivery) {
 		String channel = e.context().getChannel();
 		if (isQueue(e.context())) {
-			List<SubscriptionHandle> candidates = new ArrayList<>();
-			for (Connection c : connections) {
-				for (SubscriptionHandle h : c.subscriptions.values()) {
-					if (isQueue(h.context()) && channel.equals(h.channel())) {
-						candidates.add(h);
-					}
-				}
-			}
-			if (!candidates.isEmpty()) {
-				deliver(candidates.get(Math.floorMod(roundRobin.getAndIncrement(), candidates.size())), e, redelivery);
+			// what waits longer goes first
+			drain(channel);
+			SubscriptionHandle receiver = receiver(channel);
+			if (receiver != null) {
+				deliver(receiver, e, redelivery);
+			} else {
+				Queue q = queues.computeIfAbsent(channel, k -> new Queue());
+				q.waiting.add(new Waiting(e, redelivery));
+				q.backlog.add(e);
 			}
 			return;
 		}
@@ -243,6 +304,41 @@ public final class InMemoryBroker {
 				}
 			}
 		}
+	}
+
+	/** The next receiver of a queue, {@code null} if it has none. */
+	private SubscriptionHandle receiver(String channel) {
+		List<SubscriptionHandle> candidates = new ArrayList<>();
+		for (Connection c : connections) {
+			for (SubscriptionHandle h : c.subscriptions.values()) {
+				if (isQueue(h.context()) && channel.equals(h.channel())) {
+					candidates.add(h);
+				}
+			}
+		}
+		return candidates.isEmpty() ? null : candidates.get(Math.floorMod(roundRobin.getAndIncrement(), candidates.size()));
+	}
+
+	/** Delivers what waits in a queue as long as it has a receiver; on the delivering thread. */
+	private void drain(String channel) {
+		Queue q = queues.get(channel);
+		if (q == null) {
+			return;
+		}
+		while (!q.waiting.isEmpty()) {
+			if (q.waiting.peek().envelope().expired()) {
+				q.backlog.remove(q.waiting.poll().envelope());
+				continue;
+			}
+			SubscriptionHandle receiver = receiver(channel);
+			if (receiver == null) {
+				return;
+			}
+			Waiting next = q.waiting.poll();
+			q.backlog.remove(next.envelope());
+			deliver(receiver, next.envelope(), next.redelivery());
+		}
+		queues.remove(channel);
 	}
 
 	private void deliver(SubscriptionHandle h, Envelope e, int redelivery) {
@@ -267,7 +363,8 @@ public final class InMemoryBroker {
 				delivery.execute(() -> route(e, redelivery));
 			}
 		};
-		h.deliver(ctx, e.payload().clone(), ack);
+		// not copied: a message gives its payload out read-only
+		h.deliver(ctx, e.payload(), ack);
 	}
 
 	private static boolean isQueue(SimpleMessageContext ctx) {
@@ -282,20 +379,34 @@ public final class InMemoryBroker {
 	 * @return {@code true} if the filter matches
 	 */
 	public static boolean matches(String filter, String topic) {
-		String[] f = filter.split("/", -1);
-		String[] t = topic.split("/", -1);
-		for (int i = 0; i < f.length; i++) {
-			if (f[i].equals("#")) {
+		// level by level without splitting: this runs for every message and subscription
+		int f = 0;
+		int t = 0;
+		while (true) {
+			int fEnd = levelEnd(filter, f);
+			int length = fEnd - f;
+			if (length == 1 && filter.charAt(f) == '#') {
 				return true;
 			}
-			if (i >= t.length) {
+			if (t > topic.length()) {
+				return false; // the topic has no more levels
+			}
+			int tEnd = levelEnd(topic, t);
+			if (!(length == 1 && filter.charAt(f) == '+')
+					&& !(length == tEnd - t && filter.regionMatches(f, topic, t, length))) {
 				return false;
 			}
-			if (!f[i].equals("+") && !f[i].equals(t[i])) {
-				return false;
+			f = fEnd + 1;
+			t = tEnd + 1;
+			if (f > filter.length()) {
+				return t > topic.length();
 			}
 		}
-		return f.length == t.length;
+	}
+
+	private static int levelEnd(String s, int from) {
+		int end = s.indexOf('/', from);
+		return end < 0 ? s.length() : end;
 	}
 
 }

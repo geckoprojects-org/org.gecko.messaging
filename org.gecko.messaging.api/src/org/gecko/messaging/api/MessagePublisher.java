@@ -26,9 +26,10 @@ import org.osgi.util.pushstream.PushStream;
  * a quality of service of at least once, or with publisher confirms, when the broker confirmed
  * it; otherwise when it was written to the connection. It fails with a {@link MessagingException}
  * if the message could not be sent, with a {@link FeatureNotSupportedException} if the context
- * asks for a feature the instance does not support, and while the instance is not connected:
- * messages are not buffered for a reconnect. Failures are reported through the promise, never
- * thrown.
+ * asks for a feature the instance does not support, and while the instance is not connected,
+ * unless the instance is configured to let a publish wait for the connection
+ * ({@code publishAwaitConnection}, {@code streamPublishAwaitConnection}). Failures are reported
+ * through the promise, never thrown.
  */
 @ProviderType
 public interface MessagePublisher {
@@ -76,8 +77,10 @@ public interface MessagePublisher {
 	 * broker confirmations, writes to the connection): it holds back the thread delivering the
 	 * stream, never a thread of the protocol. The promise resolves with the number of messages
 	 * once the stream has ended and every message is handed over. It fails with the first failure
-	 * of a message, or with the failure of the stream; the stream is closed then. Closing the
-	 * stream ends the publishing.
+	 * of a message, or with the failure of the stream; the stream is closed then. An instance
+	 * configured with {@code streamPublishFailures=continue} skips and counts a failed message
+	 * instead, and the number is that of the messages handed over. Closing the stream ends the
+	 * publishing.
 	 *
 	 * @param messages the messages
 	 * @return a promise resolved with the number of messages handed over

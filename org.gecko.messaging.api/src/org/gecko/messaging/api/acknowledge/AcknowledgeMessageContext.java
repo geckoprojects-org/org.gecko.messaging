@@ -34,7 +34,8 @@ import org.osgi.annotation.versioning.ProviderType;
  * the others rejected — before the stream; rejected messages do not enter the stream;</li>
  * <li>{@link #isManualAcknowledge() manual}: the consumer acknowledges in the stream; messages
  * left open when the stream closes are rejected;</li>
- * <li>otherwise every message is acknowledged on receipt.</li>
+ * <li>otherwise every message is acknowledged when the stream takes it from the buffer of the
+ * subscription, not when it arrives: what waits in the buffer is not acknowledged yet.</li>
  * </ol>
  * After an acknowledgement or rejection the post consumers are called.
  */

@@ -17,6 +17,7 @@ import java.util.Map;
 
 import org.gecko.messaging.core.MessagingConfiguration;
 import org.gecko.messaging.core.ProvideMessagingImplementation;
+import org.gecko.messaging.core.ProvideReplyTo;
 import org.gecko.messaging.core.memory.InMemoryInstance;
 import org.osgi.framework.BundleContext;
 import org.osgi.service.component.annotations.Activate;
@@ -29,6 +30,7 @@ import org.osgi.service.component.annotations.Deactivate;
  * The URI {@code memory://<broker>} names the broker inside the JVM; instances on the same broker
  * talk to each other.
  */
+@ProvideReplyTo
 @ProvideMessagingImplementation(protocol = InMemoryInstance.PROTOCOL)
 @Component(name = "org.gecko.messaging.memory", configurationPolicy = ConfigurationPolicy.REQUIRE, service = {})
 public class InMemoryMessagingComponent {
