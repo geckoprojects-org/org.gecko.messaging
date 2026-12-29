@@ -153,6 +153,7 @@ listed per binding in §13. Numeric values may be given as numbers or strings.
 | `reconnectMaxAttempts` | long | `100` | Failed attempts in a row after which the instance gives up (`CLOSED`); `0` never gives up. |
 | `reconnectStableAfter` | long ms | `30000` | How long a connection must hold before the backoff starts over. |
 | `replyTimeout` | long ms | `30000` | Default wait of a `ReplyToPublisher` for a response. |
+| `replyManyChannel` | String | `shared` | `shared`: requests with many responses that name no reply channel use the generated channel of the instance; `own`: each gets a generated channel and a subscription of its own (§9.1). |
 | `replyChannelPrefix` | String | `osgi/messaging/reply/<clientId>` | Prefix of generated reply channels. |
 | `replyToAllowed` | String (comma-separated), String[] or Collection | `osgi/messaging/reply/` and, if set, `replyChannelPrefix` + `/` | Prefixes a reply-to channel of a received request must start with to be answered; `*` allows any (§9.6). A configured prefix matches as given: end it with the separator to allow a subtree. |
 | `sessionChannelAllowed` | as `replyToAllowed` | as `replyToAllowed` | Prefixes the channel a responder names in the `accept` of a duplex session must start with; `*` allows any (§9.7). The extension `osgi.messaging.replyTo.sessionChannelAllowed` adds prefixes per session. |
@@ -826,11 +827,28 @@ Rules:
 - A response stream is buffered like a subscription stream (§7, §8): `bufferSize`, `bufferBytes`,
   `queuePolicy` and `groupHeader` of the request's extensions, bounded by the instance's; invalid
   settings throw at once. The settings are not sent with the request. Each request has a buffer of
-  its own, so a slow consumer does not hold up the dispatcher of the shared reply channel; a
+  its own, so a slow consumer does not hold up the dispatcher of the shared reply channel as long
+  as its buffer has room; a
   response counts as taken, and is acknowledged on the broker, once the stream takes it from that
   buffer. As for subscriptions, a buffer at least the broker window never fills; a stalled stream
   then holds places of that window (on MQTT per connection). The reply timeout does not run while
   responses wait in the buffer: the responder is held back by the consumer, not late.
+- A response stream whose buffer is smaller than the window, with `BLOCK`, and whose consumer
+  takes nothing, holds whoever delivers into it. What that is depends on the protocol, measured
+  with a buffer of 2, 20 responses and a second request beside it on one instance:
+
+  | Binding | shared reply channel | reply channel of its own |
+  |---|---|---|
+  | amqp | the other request times out | answered at once: a consumer per subscription |
+  | mqtt (v5) | times out | times out: one thread of the client delivers every subscription |
+  | mqtt3, websocket | answered | answered |
+  | memory | times out | times out: one delivery thread of the broker |
+
+  With `replyManyChannel=own` every request with many responses that names no reply channel gets
+  a generated channel and a subscription of its own (one subscribe and unsubscribe per request);
+  that separates the requests where the protocol separates subscriptions, which is AMQP. On MQTT
+  it does not: there a consumer that may stall gets a buffer at least the window, `FAIL` or
+  `DISCARD_OLDEST`, or an instance of its own.
 
 ### 9.2 Generated Reply Channels
 

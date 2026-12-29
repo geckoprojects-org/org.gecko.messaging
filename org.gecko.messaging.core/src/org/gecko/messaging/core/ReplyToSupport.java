@@ -94,7 +94,7 @@ final class ReplyToSupport implements ReplyToPublisher {
 	public Promise<Message> publishWithReply(Message requestMessage, MessageContext context) {
 		try {
 			instance.getFeatures().require(FEATURE_REPLY_TO, "Reply-to publishing");
-			Request r = prepare(requestMessage, context);
+			Request r = prepare(requestMessage, context, false);
 			Deferred<Message> deferred = instance.promises().deferred();
 			ScheduledFuture<?>[] timeout = new ScheduledFuture<?>[1];
 			// The dispatcher resolves before it removes the exchange from pending, so a timeout,
@@ -157,7 +157,7 @@ final class ReplyToSupport implements ReplyToPublisher {
 		}
 		// buffered like a subscription, with the settings of the request's extensions
 		SubscriptionBuffer buffer = instance.buffer(context != null ? context : requestMessage.getContext());
-		Request r = prepare(requestMessage, context);
+		Request r = prepare(requestMessage, context, true);
 		PushEventSource<Message> source = consumer -> openMany(r, buffer, consumer);
 		return instance.stream(source, buffer);
 	}
@@ -366,7 +366,7 @@ final class ReplyToSupport implements ReplyToPublisher {
 			long timeout) {
 	}
 
-	private Request prepare(Message requestMessage, MessageContext context) {
+	private Request prepare(Message requestMessage, MessageContext context, boolean many) {
 		if (requestMessage == null) {
 			throw new IllegalArgumentException("requestMessage");
 		}
@@ -383,8 +383,14 @@ final class ReplyToSupport implements ReplyToPublisher {
 		boolean shared = false;
 		if (replyTo == null) {
 			instance.getFeatures().require(FEATURE_GENERATE_REPLY_CHANNEL, "A request without reply-to channel");
-			replyTo = sharedChannel();
-			shared = true;
+			if (many && instance.getConfiguration().replyManyOwnChannel()) {
+				// a channel and a subscription for this request alone: where the protocol has
+				// a window per subscription, a consumer that does not keep up holds only them
+				replyTo = instance.createReplyChannel();
+			} else {
+				replyTo = sharedChannel();
+				shared = true;
+			}
 		}
 		checkFeedback(instance, ctx, replyTo);
 		Long t = Extensions.number(ctx.getExtensions().get(EXTENSION_REPLY_TIMEOUT));

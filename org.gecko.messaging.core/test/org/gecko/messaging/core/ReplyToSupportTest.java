@@ -65,6 +65,28 @@ class ReplyToSupportTest {
 		assertThat(new String(SimpleMessage.bytes(own.getValue()), UTF_8)).isEqualTo("pong");
 	}
 
+	/** {@code replyManyChannel=own}: the responses of one request do not share a subscription with the others. */
+	@Test
+	void aRequestWithManyResponsesGetsAChannelOfItsOwnWhenConfigured() throws Exception {
+		instance = new ByHandInstance(Map.of("replyManyChannel", "own"), subscriptions, published, new CopyOnWriteArrayList<>());
+		instance.startStandalone();
+		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
+		Message request = instance.newBuilder().channel("service").content(ByteBuffer.wrap("a".getBytes(UTF_8))).buildMessage();
+		instance.replyToPublisher().publishWithReplyMany(request).forEach(m -> { });
+		instance.replyToPublisher().publishWithReplyMany(request).forEach(m -> { });
+		Promise<Message> single = instance.replyToPublisher().publishWithReply(request);
+		Promise<Message> second = instance.replyToPublisher().publishWithReply(request);
+		await(() -> published.size() == 4);
+
+		assertThat(published.subList(0, 2)).extracting(SimpleMessageContext::getReplyToChannel).doesNotHaveDuplicates();
+		// single responses stay on the shared channel
+		assertThat(published.get(2).getReplyToChannel()).isEqualTo(published.get(3).getReplyToChannel())
+				.isNotIn(published.get(0).getReplyToChannel(), published.get(1).getReplyToChannel());
+		assertThat(subscriptions).extracting(SubscriptionHandle::channel).containsExactlyInAnyOrder(
+				published.get(0).getReplyToChannel(), published.get(1).getReplyToChannel(), published.get(2).getReplyToChannel());
+		assertThat(single.isDone() || second.isDone()).isFalse();
+	}
+
 	/** A session the broker keeps would collect one generated reply channel with each restart. */
 	@Test
 	void stopTakesTheReplySubscriptionOffTheBroker() throws Exception {
