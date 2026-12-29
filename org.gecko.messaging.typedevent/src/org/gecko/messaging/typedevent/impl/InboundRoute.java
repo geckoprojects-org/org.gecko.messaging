@@ -28,8 +28,10 @@ import org.gecko.messaging.api.cloudevents.CloudEvent;
 import org.gecko.messaging.api.cloudevents.CloudEventMessageContext;
 import org.gecko.messaging.core.cloudevents.Json;
 import org.gecko.messaging.typedevent.TypedEventRoute;
+import org.osgi.annotation.bundle.Capability;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.ServiceRegistration;
+import org.osgi.namespace.service.ServiceNamespace;
 import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.ConfigurationPolicy;
@@ -44,6 +46,10 @@ import org.osgi.service.typedevent.TypedEventPublisher;
  * with the allowed fields; every delivered event carries the CloudEvent id in
  * {@code _geckoCloudEventId}.
  */
+// registered in activate, so bnd cannot see it
+@Capability(namespace = ServiceNamespace.SERVICE_NAMESPACE, //
+		attribute = "objectClass:List<String>=\"org.gecko.messaging.typedevent.TypedEventRoute\"", //
+		uses = TypedEventRoute.class)
 @Component(configurationPid = INBOUND_PID, configurationPolicy = ConfigurationPolicy.REQUIRE, service = {})
 public final class InboundRoute implements TypedEventRoute {
 
