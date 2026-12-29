@@ -13,6 +13,8 @@
  */
 package org.gecko.messaging.core.outgoing;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -29,15 +31,14 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class OutgoingBytes {
 
-	/** How long a dropped receiver may take to let go of its bytes before another one is dropped. */
+	/** How long the bytes of a dropped receiver are taken as gone although it still holds them. */
 	private static final long RELEASE_NANOS = TimeUnit.SECONDS.toNanos(1);
 
 	private final long max;
 	private final AtomicLong total = new AtomicLong();
 	private final Set<Receiver> receivers = ConcurrentHashMap.newKeySet();
-	/** Under this: the receiver dropped last, and when. */
-	private Receiver dropped;
-	private long droppedAt;
+	/** Under this: receivers dropped that still hold bytes. */
+	private final List<Receiver> releasing = new ArrayList<>();
 
 	/**
 	 * Creates the account.
@@ -65,6 +66,8 @@ public final class OutgoingBytes {
 
 		private final Runnable drop;
 		private final AtomicLong waiting = new AtomicLong();
+		/** Under the lock of the account: when it was dropped. */
+		private long droppedAt;
 
 		private Receiver(Runnable drop) {
 			this.drop = drop;
@@ -132,8 +135,12 @@ public final class OutgoingBytes {
 		while (total.get() > max) {
 			Receiver most = null;
 			synchronized (this) {
-				if (dropped != null && dropped.waiting.get() > 0 && System.nanoTime() - droppedAt < RELEASE_NANOS) {
-					return; // its bytes are about to go
+				long now = System.nanoTime();
+				releasing.removeIf(r -> r.waiting.get() <= 0 || now - r.droppedAt > RELEASE_NANOS);
+				// what dropped receivers hold is about to go: nobody else is dropped for it, but
+				// the others do not go on without a limit meanwhile either
+				if (total.get() - releasing.stream().mapToLong(r -> r.waiting.get()).sum() <= max) {
+					return;
 				}
 				long bytes = 0;
 				for (Receiver r : receivers) {
@@ -147,8 +154,8 @@ public final class OutgoingBytes {
 					return;
 				}
 				receivers.remove(most);
-				dropped = most;
-				droppedAt = System.nanoTime();
+				most.droppedAt = now;
+				releasing.add(most);
 			}
 			most.drop.run();
 		}

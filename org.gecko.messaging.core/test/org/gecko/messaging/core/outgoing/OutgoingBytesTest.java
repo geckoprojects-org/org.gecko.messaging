@@ -77,9 +77,13 @@ class OutgoingBytesTest {
 		outgoing.check();
 		outgoing.check();
 		assertThat(dropped).containsExactly("a");
+		// but not the others the time to go beyond the limit
+		b.add(outgoing.message(85));
+		outgoing.check();
+		assertThat(dropped).containsExactly("a", "b");
 		a.done(large);
 		outgoing.check();
-		assertThat(dropped).containsExactly("a");
+		assertThat(dropped).containsExactly("a", "b");
 	}
 
 }
