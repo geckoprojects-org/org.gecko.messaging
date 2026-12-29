@@ -1353,6 +1353,13 @@ acknowledged the one before, which takes 40 ms: Mosquitto does not by default, `
 turns it on. A request and its response between two instances, measured on one machine (median):
 86 ms with neither, 43 ms with the bindings alone, 5 ms with both.
 
+**Subscribers that are behind.** The receive window keeps what is under way to a subscriber small;
+what it has not taken yet waits in the broker, and the broker's limit applies. Mosquitto keeps 1000
+messages per client (`max_queued_messages`) and drops the ones beyond it, at QoS 1 and 2 too. The
+publisher gets its acknowledgement nevertheless, and neither side learns of the loss; it shows only
+in the log of the broker and in `$SYS/broker/publish/messages/dropped`. Set the limit for the longest
+backlog there can be. This holds for `mqtt3` as well.
+
 ### 13.3 MQTT 3.1.1 (`mqtt3`)
 
 A binding of its own for brokers and devices without MQTT 5.
