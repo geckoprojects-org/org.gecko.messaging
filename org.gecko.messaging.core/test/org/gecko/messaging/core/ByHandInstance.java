@@ -150,7 +150,8 @@ final class ByHandInstance extends AbstractMessagingInstance {
 			hook.run();
 		}
 		subscriptions.add(handle);
-		made.merge(System.identityHashCode(handle) + "@" + connects, 1, Integer::sum);
+		// by id: two handles can have the same identity hash code
+		made.merge(handle.id() + "@" + connects, 1, Integer::sum);
 		onBroker.add(handle);
 	}
 
