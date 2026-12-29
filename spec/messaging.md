@@ -121,7 +121,10 @@ run protocol driver reconnects in parallel to its own (§10).
 
 **Blocking handlers.** A stream handler or reply-to handler that blocks holds a worker for that
 time: with `workerThreads` platform threads, that many blocking handlers hold back every other
-subscription of the instance (never a protocol thread: §8, acknowledged when taken). Promise
+subscription of the instance. A stream handler never holds a protocol thread (§8, acknowledged
+when taken). A reply-to handler does in one case: with more than `bufferSize` requests of it in
+flight the receiving thread runs the handler itself (§9.3), and a handler that blocks then holds
+every delivery of the connection. Promise
 callbacks and connection events run apart from the workers, so a handler that waits for a
 promise of its own instance — a request inside a stream handler — cannot wait for itself. Slow
 or blocking handlers belong on `workerThreads=virtual` or an instance of their own.
