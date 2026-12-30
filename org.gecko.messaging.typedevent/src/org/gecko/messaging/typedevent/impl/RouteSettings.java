@@ -64,6 +64,12 @@ final class RouteSettings {
 			throw new IllegalArgumentException(MAX_SIZE + " must be positive");
 		}
 		this.attributes = pairs(props.get(CLOUDEVENT_ATTRIBUTES), "->");
+		for (String field : attributes.values()) {
+			if (field.indexOf('.') >= 0) {
+				// elsewhere a dot leads into a nested map, and its type would be looked for there
+				throw new IllegalArgumentException("An attribute goes into a field of the event itself, not into " + field);
+			}
+		}
 		List<String> named = new ArrayList<>(list(props.get(FIELDS)));
 		named.addAll(attributes.values());
 		for (String field : named) {
