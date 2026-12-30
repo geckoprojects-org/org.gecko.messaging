@@ -19,6 +19,7 @@ import static org.gecko.messaging.api.MessagingConstants.EXTENSION_CHANNEL_TYPE;
 import static org.gecko.messaging.api.MessagingConstants.EXTENSION_QUEUE_POLICY;
 import static org.gecko.messaging.api.MessagingConstants.CHANNEL_TYPE_QUEUE;
 
+import java.lang.ref.WeakReference;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -87,6 +88,46 @@ class AcknowledgeSupportTest {
 		assertThat(acknowledged).as("accepted, as the function decided").hasValue(5);
 		assertThat(handle.openAcknowledgements).isEmpty();
 		assertThat(received).as("a failed decision keeps the message from the stream").isEmpty();
+	}
+
+	/** Kept as the last value, it held the consumer of its subscription, and with it a connection long gone. */
+	@Test
+	void aMessageKeptByTheApplicationKeepsNoConnection() throws Exception {
+		instance = new ByHandInstance(Map.of(), subscriptions, new CopyOnWriteArrayList<>(), new CopyOnWriteArrayList<>());
+		instance.startStandalone();
+		long end = System.currentTimeMillis() + 5000;
+		while (instance.getConnectionState() != ConnectionState.CONNECTED && System.currentTimeMillis() < end) {
+			Thread.sleep(5);
+		}
+		List<Message> kept = new CopyOnWriteArrayList<>();
+		instance.subscribe("k").forEach(kept::add);
+		CountDownLatch told = new CountDownLatch(1);
+		WeakReference<Acknowledger> protocol = deliver(subscriptions.get(0), told);
+		assertThat(told.await(5, TimeUnit.SECONDS)).as("acknowledged").isTrue();
+
+		while (protocol.get() != null && System.currentTimeMillis() < end + 5000) {
+			System.gc();
+			Thread.sleep(20);
+		}
+		assertThat(kept).hasSize(1);
+		assertThat(protocol.get()).as("the side of the protocol").isNull();
+	}
+
+	/** In a method of its own: no variable of the test holds the acknowledger. */
+	private static WeakReference<Acknowledger> deliver(SubscriptionHandle handle, CountDownLatch told) {
+		Acknowledger acknowledger = new Acknowledger() {
+			@Override
+			public void acknowledge() {
+				told.countDown();
+			}
+
+			@Override
+			public void reject(boolean requeue) {
+				// not here
+			}
+		};
+		handle.deliver(new SimpleMessageContextBuilder().channel("k").buildSimple(), new byte[0], acknowledger);
+		return new WeakReference<>(acknowledger);
 	}
 
 	/** Settling a discarded message is the client library's I/O: it holds neither the runtime nor the stream. */

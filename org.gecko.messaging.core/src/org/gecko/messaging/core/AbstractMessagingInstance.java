@@ -938,7 +938,7 @@ public abstract class AbstractMessagingInstance {
 			}
 		}
 		giveUp(new MessagingException("Messaging instance " + config.name() + " gave up after " + backoff.maxAttempts()
-				+ " failed connect attempts in a row (reconnectMaxAttempts)", cause));
+				+ " attempts in a row that failed or whose connection did not hold for reconnectStableAfter (reconnectMaxAttempts)", cause));
 	}
 
 	/**
