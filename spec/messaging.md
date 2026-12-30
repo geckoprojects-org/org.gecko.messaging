@@ -438,7 +438,9 @@ Standard extension keys (prefix `osgi.messaging.`):
 
 The builder service MUST be registered with prototype scope; a builder is not thread safe. Obtain
 one per user (`@Reference(scope = ReferenceScope.PROTOTYPE_REQUIRED)`) or use
-`MessagePublisher.publish(Function)`, which hands over a fresh builder.
+`MessagePublisher.publish(Function)`, which hands over a fresh builder. A builder obtained through
+`ServiceObjects` is given back with `ungetService`: the framework holds every one that is not,
+until the bundle stops. One builder serves for any number of messages, one after the other.
 
 - `buildContext()` / `buildMessage()` reset the builder to its initial state.
 - `withContext(ctx)` replaces all values with those of `ctx`, including acknowledgement settings
@@ -851,7 +853,10 @@ Rules:
 
   With `replyManyChannel=own` every request with many responses that names no reply channel gets
   a generated channel and a subscription of its own (one subscribe and unsubscribe per request);
-  that separates the requests where the protocol separates subscriptions, which is AMQP. On MQTT
+  that separates the requests where the protocol separates subscriptions, which is AMQP. On
+  WebSocket it separates them at the hub: there a burst of responses beyond `maxOutgoingFrames`
+  closes the session of the reply channel (§7), and on the shared one the responses to every other
+  request of the instance that arrive until it is open again are lost as well. On MQTT
   it does not: there a consumer that may stall gets a buffer at least the window, `FAIL` or
   `DISCARD_OLDEST`, or an instance of its own.
 
@@ -1885,6 +1890,7 @@ slower than the sender loses messages there.
 
 | Class | Tests |
 |---|---|
+| `DynamicsTest` | `whatComesAndGoesLeavesNothingAndDisturbsNobody`, `aConnectionLostAgainAndAgainLeavesNothing`, `aBundleThatIsReplacedLeavesNothing`: rounds in random order; objects, threads, descriptors and services are counted before and after, and what grows with every block of rounds is a leak. `TCK_DYNAMICS_ROUNDS` (default 6) and `TCK_DYNAMICS_SEED` in the environment; alone: `LOAD_TEST=DynamicsTest LOAD_INSTANCE=tck` with `testrun.load` |
 | `InstanceServicesTest` | `everyServiceCarriesTheInstanceProperties`, `builderIsPrototypeScoped`, `replyToPublisherExactlyWhenAnnounced`, `runtimeDescribesTheInstance`, `buildersAdaptOnlyToAnnouncedFeatures` |
 | `PublishSubscribeTest` | `roundTrip`, `allByteValuesSurvive`, `emptyPayload`, `publishToGivenChannel`, `publishWithBuilderFunction`, `contextParameterReplacesTheMessageContext`, `subscribeWithContext`, `manyMessagesArriveInOrder`, `everySubscriberOfATopicReceives`, `closingTheStreamEndsTheSubscription`, `otherChannelsAreNotReceived` |
 | `MessageContextTest` | `contentTypeAndEncodingTravel`, `headersTravel`, `correlationIdAndReplyToTravel`, `contextsAreImmutableAndBuildersReset`, `withContextStartsFromAnotherContext`, `payloadBuffersAreIndependent` |

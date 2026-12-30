@@ -32,7 +32,9 @@ Contents
   `memory`) is one *messaging instance*: one connection to one broker. It registers the
   services `MessagePublisher`, `MessageSubscription`, `MessageContextBuilder` (prototype scope),
   `MessageServiceRuntime` and, where supported, `ReplyToPublisher`. All of them carry the same
-  service properties, among them `osgi.messaging.name`. You select an instance by name, for
+  service properties, among them `osgi.messaging.name`. Take one builder and use it again, it
+  starts anew after each `build…()`; one taken per message through `ServiceObjects` and not given
+  back stays in memory until your bundle stops. You select an instance by name, for
   example `@Reference(target = "(osgi.messaging.name=sensors)")`. Several instances can run
   side by side.
 - **Channel.** The address of a message: an MQTT topic, an AMQP exchange/routing key or queue, a
@@ -488,6 +490,10 @@ public PushStream<Message> handleResponses(Message request, Supplier<MessageCont
 ```
 
 The stream is sent with back-pressure, as a stream publish (section 4).
+
+Over WebSocket, set `replyManyChannel` to `own` on the requesting instance if it has other requests
+beside long streams. The hub closes a session with more than `maxOutgoingFrames` (64) frames
+waiting. On the shared reply channel that also loses the responses to the other requests.
 
 ### 8.3 Which reply channels are answered
 
