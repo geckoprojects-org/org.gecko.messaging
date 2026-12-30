@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.UnrecoverableKeyException;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -108,7 +109,12 @@ public final class TlsSettings {
 					throw new MessagingException("The key store " + keyStore + " holds no private key");
 				}
 				KeyManagerFactory factory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-				factory.init(store, password);
+				try {
+					factory.init(store, password);
+				} catch (UnrecoverableKeyException e) {
+					throw new MessagingException("The private key of the key store " + keyStore
+							+ " cannot be used: its password must be that of the store", e);
+				}
 				keys = factory.getKeyManagers();
 			}
 			TrustManager[] trust = null;
@@ -117,7 +123,9 @@ public final class TlsSettings {
 						password(config, TRUSTSTORE));
 				if (!hasEntry(store, false)) {
 					// would fail every handshake, with a message that does not name the store
-					throw new MessagingException("The trust store " + trustStore + " holds no trusted certificate");
+					// and without a password a PKCS12 store loads, but shows no certificate
+					throw new MessagingException("The trust store " + trustStore + " holds no trusted certificate"
+							+ (secret(config, TRUSTSTORE) == null ? ", or needs its password ('" + TRUSTSTORE + ".password')" : ""));
 				}
 				TrustManagerFactory factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
 				factory.init(store);

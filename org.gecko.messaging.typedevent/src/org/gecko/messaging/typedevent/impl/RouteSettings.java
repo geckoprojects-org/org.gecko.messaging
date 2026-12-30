@@ -71,8 +71,20 @@ final class RouteSettings {
 				throw new IllegalArgumentException(field + " is reserved");
 			}
 		}
-		Object s = props.get(STRICT);
-		this.strict = s != null && Boolean.parseBoolean(s.toString());
+		this.strict = bool(props, STRICT);
+	}
+
+	/** {@code yes} or a typing error must not switch a protection off unnoticed. */
+	static boolean bool(Map<String, ?> props, String key) {
+		Object v = props.get(key);
+		String s = v == null ? "" : v.toString().trim();
+		if (s.isEmpty() || s.equalsIgnoreCase("false")) {
+			return false;
+		}
+		if (s.equalsIgnoreCase("true")) {
+			return true;
+		}
+		throw new IllegalArgumentException(key + " must be true or false, not '" + s + "'");
 	}
 
 	private static String required(Map<String, ?> props, String key) {

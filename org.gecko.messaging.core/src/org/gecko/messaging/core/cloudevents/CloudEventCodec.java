@@ -191,7 +191,7 @@ public final class CloudEventCodec {
 	 * @return the envelope, UTF-8
 	 */
 	public static byte[] toStructured(CloudEvent ce, MessageContext context, ByteBuffer data) {
-		StringBuilder b = new StringBuilder(256 + data.remaining());
+		StringBuilder b = new StringBuilder(256);
 		b.append('{');
 		member(b, "specversion", ce.getSpecVersion());
 		member(b, "id", ce.getId());
@@ -222,13 +222,25 @@ public final class CloudEventCodec {
 			String text = isJson(contentType) || isText(contentType) ? utf8(bytes) : null;
 			comma(b);
 			if (text != null && isJson(contentType) && isEmbeddable(text)) {
-				b.append("\"data\":").append(text.strip());
+				b.append("\"data\":");
+				// as it came: the bytes were read as text only to check them
+				int from = 0;
+				int to = bytes.length;
+				while (isSpace(bytes[from])) {
+					from++;
+				}
+				while (isSpace(bytes[to - 1])) {
+					to--;
+				}
+				return envelope(b, bytes, from, to, "}");
 			} else if (text != null && isText(contentType)) {
 				Json.quote(b, "data");
 				b.append(':');
 				Json.quote(b, text);
 			} else {
-				b.append("\"data_base64\":\"").append(Base64.getEncoder().encodeToString(bytes)).append('"');
+				b.append("\"data_base64\":\"");
+				byte[] encoded = Base64.getEncoder().encode(bytes);
+				return envelope(b, encoded, 0, encoded.length, "\"}");
 			}
 		}
 		b.append('}');
@@ -243,9 +255,10 @@ public final class CloudEventCodec {
 	 * @throws MessagingException if the envelope is no valid CloudEvent
 	 */
 	public static Structured fromStructured(byte[] envelope) {
+		String text = new String(envelope, UTF_8);
 		Map<String, Object> m;
 		try {
-			m = Json.parseObject(new String(envelope, UTF_8));
+			m = Json.parseObject(text);
 		} catch (IllegalArgumentException e) {
 			throw new MessagingException("No valid CloudEvents JSON envelope: " + e.getMessage(), e);
 		}
@@ -289,12 +302,12 @@ public final class CloudEventCodec {
 			} catch (IllegalArgumentException e) {
 				throw new MessagingException("The CloudEvents member 'data_base64' is no base64", e);
 			}
-		} else if (d instanceof Map || d instanceof List) {
-			data = Json.write(d).getBytes(UTF_8);
-		} else if (d instanceof String s) {
-			data = isJson(text(m, "datacontenttype")) ? quoted(s) : s.getBytes(UTF_8);
+		} else if (d instanceof String s && !isJson(text(m, "datacontenttype"))) {
+			data = s.getBytes(UTF_8);
 		} else if (d != null) {
-			data = d.toString().getBytes(UTF_8);
+			// as its sender wrote it; written anew only if the name "data" itself came with escapes
+			String written = Json.memberText(text, "data");
+			data = (written != null ? written : Json.write(d)).getBytes(UTF_8);
 		} else {
 			data = new byte[0];
 		}
@@ -351,12 +364,6 @@ public final class CloudEventCodec {
 		}
 	}
 
-	private static byte[] quoted(String s) {
-		StringBuilder b = new StringBuilder();
-		Json.quote(b, s);
-		return b.toString().getBytes(UTF_8);
-	}
-
 	/**
 	 * Returns whether a content type is JSON.
 	 *
@@ -380,7 +387,27 @@ public final class CloudEventCodec {
 		return (semi < 0 ? contentType : contentType.substring(0, semi)).trim().toLowerCase(Locale.ROOT);
 	}
 
+	private static byte[] envelope(StringBuilder head, byte[] data, int from, int to, String tail) {
+		byte[] h = head.toString().getBytes(UTF_8);
+		byte[] all = new byte[h.length + (to - from) + tail.length()];
+		System.arraycopy(h, 0, all, 0, h.length);
+		System.arraycopy(data, from, all, h.length, to - from);
+		for (int i = 0; i < tail.length(); i++) {
+			all[all.length - tail.length() + i] = (byte) tail.charAt(i);
+		}
+		return all;
+	}
+
+	/** Around a valid JSON value, which is not empty. */
+	private static boolean isSpace(byte b) {
+		return b >= 0 && Character.isWhitespace(b);
+	}
+
 	private static String utf8(byte[] bytes) {
+		String text = new String(bytes, UTF_8);
+		if (text.indexOf('\uFFFD') < 0) {
+			return text; // nothing was replaced, so nothing was malformed
+		}
 		try {
 			return UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
 					.decode(ByteBuffer.wrap(bytes)).toString();

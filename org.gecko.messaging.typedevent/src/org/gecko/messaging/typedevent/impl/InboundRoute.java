@@ -80,10 +80,17 @@ public final class InboundRoute implements TypedEventRoute {
 		this.publisher = bus.createPublisher(settings.topic);
 		this.drops = new Drops("Inbound route " + settings.channel + " -> " + settings.topic);
 		this.stream = new InboundStream(subscription, settings.channel, this::receive, drops);
-		stream.open();
-		Hashtable<String, Object> props = Routes.serviceProperties(properties);
-		props.put(DIRECTION, DIRECTION_IN);
-		this.registration = context.registerService(TypedEventRoute.class, this, props);
+		try {
+			stream.open();
+			Hashtable<String, Object> props = Routes.serviceProperties(properties);
+			props.put(DIRECTION, DIRECTION_IN);
+			this.registration = context.registerService(TypedEventRoute.class, this, props);
+		} catch (RuntimeException e) {
+			// a component that failed to activate is not deactivated
+			stream.close();
+			publisher.close();
+			throw e;
+		}
 	}
 
 	@Deactivate

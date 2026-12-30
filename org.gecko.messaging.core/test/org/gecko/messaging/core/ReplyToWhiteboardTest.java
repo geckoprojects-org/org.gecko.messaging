@@ -118,6 +118,88 @@ class ReplyToWhiteboardTest {
 		assertThat(published).as("the stream's message and two responses").hasSize(3);
 	}
 
+	/** A requester chose the lease and never answered: its sessions kept everybody else out for minutes. */
+	@Test
+	void aSessionNeverConfirmedGivesWayWhenTheHandlerIsFull() throws Exception {
+		startSessions((request, messages, builders) -> messages);
+		openSession("silent");
+		openSession("confirmed");
+		await(() -> controls("accept").size() == 2);
+		String channel = String.valueOf(accepted("confirmed").getHeaders().get(HEADER_SESSION_CHANNEL));
+		session(channel, "confirmed", Map.of(HEADER_SESSION, "ping"));
+		openSession("early");
+		await(() -> refused("early"));
+		assertThat(accepted("early")).as("the silent one still has time to answer").isNull();
+		Thread.sleep(CONFIRM + 100);
+		openSession("next");
+		await(() -> accepted("next") != null);
+		await(() -> controls("close").size() == 1);
+		SimpleMessageContext close = controls("close").get(0);
+		assertThat(close.getCorrelationId()).isEqualTo("silent");
+		assertThat(close.getHeaders()).as("no normal end").containsEntry(HEADER_REPLY_ERROR, SessionResponder.NOT_CONFIRMED);
+		// the confirmed one stays, however long it said nothing
+		openSession("last");
+		await(() -> refused("last"));
+		assertThat(whiteboard.toDTOs()[0].openSessions).isEqualTo(2);
+		await(() -> whiteboard.toDTOs()[0].refusedRequests == 2);
+		assertThat(whiteboard.toDTOs()[0].handledRequests).as("without the refused").isEqualTo(3);
+	}
+
+	/** Its requester cannot answer yet. */
+	@Test
+	void aSessionItsHandlerStillOpensDoesNotGiveWay() throws Exception {
+		CountDownLatch opening = new CountDownLatch(1);
+		startSessions((request, messages, builders) -> {
+			if (request.getContext().getCorrelationId().startsWith("slow")) {
+				try {
+					opening.await(10, TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			}
+			return messages;
+		});
+		openSession("slow1");
+		openSession("slow2");
+		await(() -> whiteboard.toDTOs()[0].openSessions == 2);
+		Thread.sleep(CONFIRM + 100);
+		openSession("next");
+		await(() -> refused("next"));
+		opening.countDown();
+		await(() -> accepted("slow1") != null && accepted("slow2") != null);
+		// the time counts from the accept
+		openSession("again");
+		await(() -> refused("again"));
+		assertThat(controls("close")).isEmpty();
+	}
+
+	private static final long CONFIRM = 400;
+
+	private void startSessions(ReplyToSessionHandler handler) throws Exception {
+		instance = new ByHandInstance(Map.of("maxSessions", 2, "sessionLease", CONFIRM), subscriptions, published, unconfirmed);
+		instance.startStandalone();
+		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
+		whiteboard = new ReplyToWhiteboard(instance, context(handler));
+		whiteboard.open();
+	}
+
+	private void openSession(String id) {
+		session("requests", id, Map.of(HEADER_SESSION, "open", HEADER_SESSION_LEASE, 60_000L));
+	}
+
+	private List<SimpleMessageContext> controls(String kind) {
+		return published.stream().filter(c -> kind.equals(c.getHeaders().get(HEADER_SESSION))).toList();
+	}
+
+	private SimpleMessageContext accepted(String id) {
+		return controls("accept").stream().filter(c -> id.equals(c.getCorrelationId())).findFirst().orElse(null);
+	}
+
+	private boolean refused(String id) {
+		return published.stream().anyMatch(c -> id.equals(c.getCorrelationId()) && c.getHeaders().containsKey(HEADER_REPLY_ERROR)
+				&& c.getHeaders().get(HEADER_SESSION) == null);
+	}
+
 	/** The check of maxSessions and the opening were two steps: requests handled at once opened more. */
 	@Test
 	void requestsArrivingTogetherOpenNoMoreSessionsThanAllowed() throws Exception {
@@ -318,8 +400,13 @@ class ReplyToWhiteboardTest {
 
 	/** Delivers a message of the requester on the channel of the session. */
 	private void session(String channel, Map<String, Object> headers) {
+		session(channel, "s1", headers);
+	}
+
+	private void session(String channel, String id, Map<String, Object> headers) {
 		SubscriptionHandle h = subscriptions.stream().filter(x -> channel.equals(x.context().getChannel())).findFirst().orElseThrow();
-		h.deliver(new SimpleMessageContextBuilder().channel(channel).correlationId("s1").headers(headers).buildSimple(), new byte[0], null);
+		h.deliver(new SimpleMessageContextBuilder().channel(channel).correlationId(id).replyTo(DEFAULT_REPLY_CHANNEL_PREFIX + "x")
+				.headers(headers).buildSimple(), new byte[0], null);
 	}
 
 	private SimpleMessageContext accept() {

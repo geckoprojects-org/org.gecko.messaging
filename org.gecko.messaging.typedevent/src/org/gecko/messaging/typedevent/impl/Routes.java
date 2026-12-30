@@ -36,12 +36,16 @@ final class Routes {
 	 * @throws IllegalArgumentException if the instance does not announce {@code cloudEvents}
 	 */
 	static void requireCloudEvents(Map<String, ?> instance) {
-		Object features = instance.get(MESSAGING_FEATURE_PROPERTY);
-		Collection<?> all = features instanceof String[] a ? List.of(a) : features instanceof Collection<?> c ? c : List.of(String.valueOf(features));
-		if (!all.contains(FEATURE_CLOUD_EVENTS)) {
+		if (!features(instance).contains(FEATURE_CLOUD_EVENTS)) {
 			throw new IllegalArgumentException("The messaging instance " + instance.get("osgi.messaging.name")
 					+ " does not announce cloudEvents; configure it with cloudEvents=structured or binary");
 		}
+	}
+
+	/** @return the features a messaging instance announces in its service properties */
+	static Collection<?> features(Map<String, ?> instance) {
+		Object features = instance.get(MESSAGING_FEATURE_PROPERTY);
+		return features instanceof String[] a ? List.of(a) : features instanceof Collection<?> c ? c : List.of(String.valueOf(features));
 	}
 
 	/** @return the route's configuration as service properties, without the DS and CM keys */

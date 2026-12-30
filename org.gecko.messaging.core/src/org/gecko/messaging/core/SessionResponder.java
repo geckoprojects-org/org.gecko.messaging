@@ -44,6 +44,9 @@ final class SessionResponder {
 
 	private static final Logger LOG = Logger.getLogger(SessionResponder.class.getName());
 
+	/** The {@code replyerror} of a session that gave way. */
+	static final String NOT_CONFIRMED = "The session was not confirmed in time";
+
 	private final AbstractMessagingInstance instance;
 	private final String id;
 	private final String replyChannel;
@@ -53,6 +56,8 @@ final class SessionResponder {
 	private final AtomicBoolean started = new AtomicBoolean();
 	private final AtomicBoolean ended = new AtomicBoolean();
 	private volatile long lastSeen = System.nanoTime();
+	/** Accepted, and nothing came from the requester since: it may not exist. */
+	private volatile boolean unconfirmed;
 	private volatile long lastSent = System.nanoTime();
 	private volatile SubscriptionHandle control;
 	/** The requester's messages: taken by the control subscription, held until the handler connects. */
@@ -93,14 +98,15 @@ final class SessionResponder {
 	 * @param open the open sessions of the handler
 	 * @param responseBuilders builders of messages to the requester
 	 * @param refuse tells the requester a refusal
+	 * @return {@code false} if the request was refused or is no session request: the handler was not called
 	 */
-	static void open(AbstractMessagingInstance instance, ReplyToSessionHandler handler, Message request, String channelPrefix,
+	static boolean open(AbstractMessagingInstance instance, ReplyToSessionHandler handler, Message request, String channelPrefix,
 			Set<SessionResponder> open,
 			Supplier<MessageContextBuilder> responseBuilders, Runnable refuse) {
 		String id = request.getContext().getCorrelationId();
 		String reply = request.getContext().getReplyToChannel();
 		if (id == null || reply == null || !"open".equals(request.getContext().getHeaders().get(HEADER_SESSION))) {
-			return; // not a session request: nothing to answer to
+			return false; // not a session request: nothing to answer to
 		}
 		MessagingConfiguration config = instance.getConfiguration();
 		long min = config.number("minSessionLease", 1_000);
@@ -110,17 +116,29 @@ final class SessionResponder {
 		SessionResponder s = new SessionResponder(instance, id, reply, channelPrefix, lease, open,
 				request.getContext().getHeaders().get(HEADER_SESSION_GRANTED) != null);
 		boolean full;
+		SessionResponder silent = null;
 		// in one step: requests are handled by several workers at once
 		synchronized (open) {
-			full = open.size() >= config.number("maxSessions", 16);
+			long limit = config.number("maxSessions", 16);
+			full = open.size() >= limit;
+			if (full && limit > 0) {
+				silent = silent(open, TimeUnit.MILLISECONDS.toNanos(config.number("sessionLease", 10_000)));
+				if (silent != null) {
+					open.remove(silent);
+					full = false;
+				}
+			}
 			if (!full) {
 				open.add(s);
 			}
 		}
+		if (silent != null) {
+			silent.giveWay();
+		}
 		if (full) {
 			LOG.fine(() -> "Refusing session " + id + ": too many open sessions");
 			refuse.run();
-			return;
+			return false;
 		}
 		try {
 			s.start(handler, request, responseBuilders);
@@ -129,6 +147,30 @@ final class SessionResponder {
 			s.end(e, false);
 			refuse.run();
 		}
+		return true;
+	}
+
+	/**
+	 * Returns the session accepted longest ago whose requester never sent anything since, for longer
+	 * than the given time. The requester chooses the lease, up to {@code maxSessionLease}: without
+	 * this, a few {@code open} messages sent and forgotten kept everybody else out for as long.
+	 */
+	private static SessionResponder silent(Set<SessionResponder> open, long nanos) {
+		long now = System.nanoTime();
+		SessionResponder oldest = null;
+		for (SessionResponder s : open) {
+			if (s.unconfirmed && now - s.lastSeen > nanos && (oldest == null || s.lastSeen - oldest.lastSeen < 0)) {
+				oldest = s;
+			}
+		}
+		return oldest;
+	}
+
+	/** Ends the session for a new one; with an error, or its requester would take it for a complete stream. */
+	private void giveWay() {
+		LOG.fine(() -> "Session " + id + " gives way to a new one: its requester never answered the accept");
+		sendControl("close", NOT_CONFIRMED);
+		end(new TimeoutException("The requester did not answer the accept, and the session gave way to a new one"), false);
 	}
 
 	private void start(ReplyToSessionHandler handler, Message request, Supplier<MessageContextBuilder> responseBuilders) throws Exception {
@@ -166,6 +208,9 @@ final class SessionResponder {
 		long period = Math.max(1, lease / 3);
 		timer = instance.scheduler().scheduleWithFixedDelay(this::keep, period, period, TimeUnit.MILLISECONDS);
 		lastSent = System.nanoTime();
+		// from now on the requester can answer, however long the handler took
+		lastSeen = System.nanoTime();
+		unconfirmed = true;
 		instance.publishControl(instance.newBuilder().buildMessage(), instance.newBuilder().channel(replyChannel).correlationId(id)
 				.header(HEADER_SESSION, "accept").header(HEADER_SESSION_CHANNEL, channel).header(HEADER_SESSION_LEASE, lease)
 				.header(HEADER_SESSION_GRANTED, granting.enabled() ? granting.total() : null)
@@ -178,6 +223,7 @@ final class SessionResponder {
 			return;
 		}
 		lastSeen = System.nanoTime();
+		unconfirmed = false;
 		Object kind = message.getContext().getHeaders().get(HEADER_SESSION);
 		if (kind == null) {
 			if (!granting.received()) {
@@ -303,11 +349,15 @@ final class SessionResponder {
 	}
 
 	private void sendControl(String kind, boolean failed) {
+		sendControl(kind, failed ? ReplyToWhiteboard.RESPONDER_FAILED : null);
+	}
+
+	private void sendControl(String kind, String error) {
 		lastSent = System.nanoTime();
 		MessageContextBuilder b = instance.newBuilder().channel(replyChannel).correlationId(id).header(HEADER_SESSION, kind)
 				.header(HEADER_REPLY_EXCHANGE, Boolean.TRUE);
-		if (failed) {
-			b.header(HEADER_REPLY_ERROR, ReplyToWhiteboard.RESPONDER_FAILED);
+		if (error != null) {
+			b.header(HEADER_REPLY_ERROR, error);
 		}
 		if ("close".equals(kind)) {
 			b.header(HEADER_SESSION_COUNT, sent.get());

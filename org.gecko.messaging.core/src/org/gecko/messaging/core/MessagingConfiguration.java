@@ -471,6 +471,11 @@ public final class MessagingConfiguration {
 		if (u == null) {
 			return null;
 		}
+		// a query may carry a token, such as wss://host/ws?token=...
+		int query = u.indexOf('?');
+		if (query >= 0) {
+			u = u.substring(0, query);
+		}
 		int scheme = u.indexOf("://");
 		if (scheme <= 0) {
 			return u;

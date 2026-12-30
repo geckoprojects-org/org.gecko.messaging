@@ -96,6 +96,14 @@ final class OsgiBinding {
 			}
 
 			@Override
+			public void modifiedService(ServiceReference<ConnectionListener> reference, ConnectionListener service) {
+				if (!targets(reference)) {
+					// its target names another instance now; one that comes to name this is added by the tracker
+					remove(reference);
+				}
+			}
+
+			@Override
 			public void removedService(ServiceReference<ConnectionListener> reference, ConnectionListener service) {
 				instance.removeConnectionListener(service);
 				super.removedService(reference, service);
@@ -141,7 +149,7 @@ final class OsgiBinding {
 	/** Configuration keys that name credentials and stay out of the service properties. */
 	static boolean isSecret(String key) {
 		String k = key.toLowerCase(Locale.ROOT).replace("-", "").replace("_", "").replace(".", "");
-		return k.contains("password") || k.contains("secret") || k.contains("token") || k.contains("credential")
+		return k.contains("password") || k.contains("passwd") || k.contains("passphrase") || k.equals("pwd") || k.contains("secret") || k.contains("token") || k.contains("credential")
 				|| k.contains("apikey") || k.contains("privatekey");
 	}
 
@@ -184,8 +192,11 @@ final class OsgiBinding {
 			Filter filter = FrameworkUtil.createFilter(target);
 			ServiceRegistration<MessageServiceRuntime> r = runtimeRegistration;
 			return r != null && filter.match(r.getReference());
-		} catch (InvalidSyntaxException | IllegalStateException e) {
-			LOG.log(Level.WARNING, "Invalid messaging target " + target, e);
+		} catch (InvalidSyntaxException e) {
+			LOG.warning(() -> "Invalid messaging target " + target + ": " + e.getMessage());
+			return false;
+		} catch (IllegalStateException e) {
+			// unregistered meanwhile
 			return false;
 		}
 	}

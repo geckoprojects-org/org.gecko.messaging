@@ -74,6 +74,23 @@ class MessagingConfigurationTest {
 	}
 
 	@Test
+	void displayUriHidesTheQuery() {
+		assertThat(config(Map.of("osgi.messaging.name", "x", "uri", "wss://u:p@host/ws?token=t&a=b@c")).displayUri())
+				.isEqualTo("wss://host/ws");
+		assertThat(config(Map.of("osgi.messaging.name", "x", "uri", "wss://host?token=t")).displayUri()).isEqualTo("wss://host");
+	}
+
+	@Test
+	void keysThatNameASecretAreNotShown() {
+		for (String key : new String[] { "password", "tls.keystore.password", "db.passwd", "key-passphrase", "pwd", "apiKey" }) {
+			assertThat(OsgiBinding.isSecret(key)).as(key).isTrue();
+		}
+		for (String key : new String[] { "username", "uri", "qos", "osgi.messaging.name", "keepAliveInterval" }) {
+			assertThat(OsgiBinding.isSecret(key)).as(key).isFalse();
+		}
+	}
+
+	@Test
 	void displayUriHidesTheWholeUserInfo() {
 		assertThat(config(Map.of("osgi.messaging.name", "x", "uri", "mqtt://u:p@ss@host:1883")).displayUri())
 				.as("an @ in the password").isEqualTo("mqtt://host:1883");

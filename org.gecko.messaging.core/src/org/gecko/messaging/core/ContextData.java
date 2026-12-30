@@ -43,7 +43,6 @@ final class ContextData {
 	boolean requeueOnReject;
 	Consumer<Message> postAcknowledge;
 	Consumer<Message> postReject;
-	boolean acknowledgeConfigured;
 
 	// CloudEvent attributes
 	boolean cloudEvent;

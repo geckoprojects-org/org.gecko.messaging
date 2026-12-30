@@ -16,12 +16,14 @@ package org.gecko.messaging.sse.impl;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.ByteBuffer;
+
 import org.junit.jupiter.api.Test;
 
 class SseFramesTest {
 
 	private static String frame(String id, String event, String data) {
-		return new String(SseFrames.event(id, event, data), UTF_8);
+		return new String(SseFrames.event(id, event, ByteBuffer.wrap(data.getBytes(UTF_8))), UTF_8);
 	}
 
 	@Test
@@ -32,6 +34,23 @@ class SseFramesTest {
 	@Test
 	void eachLineOfTheDataIsADataLine() {
 		assertThat(frame(null, null, "a\nb\r\nc\rd")).isEqualTo("data: a\ndata: b\ndata: c\ndata: d\n\n");
+	}
+
+	@Test
+	void linesAtTheEdgesAndOtherCharacters() {
+		assertThat(frame(null, null, "")).isEqualTo("data: \n\n");
+		assertThat(frame(null, null, "\n")).isEqualTo("data: \ndata: \n\n");
+		assertThat(frame(null, null, "a\r")).isEqualTo("data: a\ndata: \n\n");
+		assertThat(frame(null, null, "\r\n\r\n\n\r")).isEqualTo("data: \ndata: \ndata: \ndata: \ndata: \n\n");
+		assertThat(frame("ü", "ß", "äöü €\n😀")).isEqualTo("id: ü\nevent: ß\ndata: äöü €\ndata: 😀\n\n");
+	}
+
+	/** The payload may be a part of a buffer, and stays as it is for the next one. */
+	@Test
+	void theDataIsReadWhereItIs() {
+		ByteBuffer part = ByteBuffer.wrap("xxa\nbxx".getBytes(UTF_8), 2, 3).asReadOnlyBuffer();
+		assertThat(new String(SseFrames.event(null, null, part), UTF_8)).isEqualTo("data: a\ndata: b\n\n");
+		assertThat(part.remaining()).isEqualTo(3);
 	}
 
 	@Test
@@ -55,6 +74,9 @@ class SseFramesTest {
 		assertThat(SseInstance.isValidChannel("a//b")).isFalse();
 		assertThat(SseInstance.isValidChannel("a/../b")).isFalse();
 		assertThat(SseInstance.isValidChannel("./a")).isFalse();
+		// a request brings them in as %0A
+		assertThat(SseInstance.isValidChannel("a\nWARNING forged")).isFalse();
+		assertThat(SseInstance.isValidChannel("a\u0000b")).isFalse();
 	}
 
 }

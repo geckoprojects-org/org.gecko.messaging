@@ -1065,7 +1065,23 @@ nothing is shown without its group start.
 |---|---|---|
 | `sessionLease` | `10000` ms | requested lease (extension `osgi.messaging.replyTo.sessionLease`) |
 | `minSessionLease` / `maxSessionLease` | `1000` / `300000` ms | the responder keeps a lease within; the requester takes a granted one up to the larger of its own `maxSessionLease` and what it asked for |
-| `maxSessions` | `16` | open sessions per handler |
+| `maxSessions` | `16` | open sessions per handler, of all requesters together |
+
+**A full handler.** The requester chooses the lease, up to the responder's `maxSessionLease`. So that
+`open` messages sent and forgotten do not keep everybody else out for as long, a session is
+*unconfirmed* from its `accept` until the first message of its requester on C, whatever its kind.
+When an `open` finds `maxSessions` reached, the session unconfirmed for longest gives way, if that
+is longer than the responder's `sessionLease`: it ends with `close` and
+`replyerror=The session was not confirmed in time`, so that its requester does not take it for a
+complete stream. Without such a session the `open` is refused. A confirmed session never gives way,
+nor does one whose handler has yet to return its stream. A requester that asks for a lease of more
+than three times that `sessionLease` SHOULD connect `receive()` at once: until then its first message
+is the `ping` after a third of the lease.
+
+This bounds what a silent requester holds, not what a hostile one can do: one that answers each
+`accept`, or keeps sending `open`, still fills a handler. Messages carry no verified identity, so there is no
+limit per requester here. Who may send requests is for the ACL of the broker, and a
+limit per caller belongs where the caller is known, in the application.
 
 **Flow.Publisher.** `org.gecko.messaging.api.util.Flows` adapts between `PushStream` and
 `java.util.concurrent.Flow.Publisher`, for applications whose own API speaks Flow:
@@ -1177,7 +1193,7 @@ resumed the session; `cause` is set for `DISCONNECTED` and `CLOSED`.
   the listener hears all instances** (unlike reply-to handlers).
 - A listener registered while an instance is in a state is told that state at once with
   `previousState == null`.
-- Events of one instance are delivered in order, on a worker thread; a listener MUST NOT block.
+- Events of one instance are delivered in order, on its thread for callbacks (§2.1); a listener MUST NOT block.
   Exceptions are logged.
 
 ---
@@ -1216,7 +1232,9 @@ headers (as extensions), correlation (`correlationid`), reply-to (`replyto`) and
 (`contentencoding`) for any protocol; such instances therefore additionally announce
 `contentType`, `headers`, `replyTo`, `replyToMany`, `replyToSubscription`,
 `generateCorrelationId`, `generateReplyChannel`. Data is embedded as JSON for `application/json`
-or `*+json` content types if valid JSON, as string for `text/*`, otherwise as `data_base64`.
+or `*+json` content types if valid JSON, as string for `text/*`, otherwise as `data_base64`. JSON
+data reaches the subscriber as its sender wrote it, numbers and escapes unchanged, but without the
+space around it.
 The size limit of the protocol holds for the envelope as it is sent: a publish whose envelope
 exceeds it fails, also when its payload alone was within the limit (binary data grows by a third
 as `data_base64`).
@@ -1434,7 +1452,7 @@ subscriptions may receive it twice.
 | Key | Default | Meaning |
 |---|---|---|
 | `uri` | required | `ws://` or `wss://` base of the channel paths; `wss` with the stores of §2.2.1, host name check of the client on |
-| `keepAliveInterval` | `30` | s; idle timeout is three times that |
+| `keepAliveInterval` | `30` | s, 1 to 86400; idle timeout is three times that |
 | `maxThreads` | `8` | client threads |
 | `maxMessageSize` | `1048576` | bytes, checked before sending, largest message received; announced in `osgi.messaging.maxMessageSize` |
 | `maxPublishSessions` | `16` (min 1) | sessions kept for channels only published to; least recently used closed beyond |
@@ -1499,7 +1517,7 @@ framework is configuration.
 | `fields.required` | no | fields that must be present (non-null); must be in the allow-list |
 | `fields.types` | no | `field:type` with `string`, `long`, `double`, `number`, `boolean`, `map`, `list`, checked on receipt |
 | `cloudevent.attributes` | no (in) | `attribute->field`: CloudEvent attributes (`id`, `source`, `type`, `subject`, `time`, `dataschema`, `specversion`, extensions) put into the event; none without it. They are remote input as the data is: a field set this way is checked against `fields.types`, and the attributes taken, with the id, count against `maxSize` |
-| `strict` | no (in) | `true`: an event with fields outside the allow-list is dropped instead of filtered |
+| `strict` | no (in) | `true`: an event with fields outside the allow-list is dropped instead of filtered. Anything but `true` or `false` fails the activation, as for `relayImported` |
 | `maxSize` | no | largest JSON data in bytes, both directions, inbound together with the id and the attributes taken; default 65536, MUST be positive |
 | `node.id` | no (out) | CloudEvent `source`; default the framework UUID |
 | `qos` | no (out) | `osgi.messaging.qos` of the published messages |
@@ -1622,7 +1640,7 @@ HTTP runtime's idle timeout.
 | `basePath` | required | path below which the channels lie, e.g. `/events` |
 | `authorization` | `authorizer` | see above |
 | `authorizer.target` | none | filter selecting the `SseAuthorizer` |
-| `heartbeat` | `20` | s of silence before a comment is written (min 1) |
+| `heartbeat` | `20` | s of silence after which a comment is due, written within half as much again (min 1) |
 | `maxConnections` | `64` | open streams of the instance, then `503` |
 | `maxQueuedFrames` | `64` | frames queued per client, then the client is closed |
 | `maxQueuedBytes` | `67108864` | bytes queued for all clients of the instance together, at least `maxMessageSize`; beyond, the client with the most waiting is closed. A frame for many clients counts once |

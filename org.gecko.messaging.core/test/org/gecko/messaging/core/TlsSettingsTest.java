@@ -161,6 +161,14 @@ class TlsSettingsTest {
 				.as("a password without a store").isInstanceOf(MessagingException.class);
 	}
 
+	/** Such a store loads, and only shows no certificate. */
+	@Test
+	void aTrustStoreWithoutItsPasswordNamesThePassword() {
+		assertThatThrownBy(() -> TlsSettings.of(config("ssl://h", Map.of("tls.truststore", stores.clientTrust.toString()))))
+				.isInstanceOf(MessagingException.class).hasMessageContaining(stores.clientTrust.toString())
+				.hasMessageContaining("tls.truststore.password");
+	}
+
 	@Test
 	void thePasswordsAreNoServiceProperties() {
 		for (String key : new String[] { "tls.keystore.password", ".tls.keystore.password", "tls.truststore.password" }) {

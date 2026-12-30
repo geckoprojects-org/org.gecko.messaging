@@ -40,7 +40,7 @@ subprojects {
     }
 
     // Plain-JUnit tests against a real broker (@Tag("broker")) — RabbitMQ or Mosquitto from
-    // docker/compose.yaml. Run explicitly: ./gradlew brokerTest
+    // docker/brokers.sh. Run explicitly: ./gradlew brokerTest
     tasks.register('brokerTest', Test) {
         useJUnitPlatform {
             includeTags 'broker'
@@ -60,7 +60,6 @@ subprojects {
     // plain-JUnit tests. Ratchet upward as coverage is deliberately raised.
     def coverageFloorBundles = [
         'org.gecko.messaging.core',
-        'org.gecko.messaging.cloudevents',
     ]
     afterEvaluate {
         if (project.name in coverageFloorBundles) {

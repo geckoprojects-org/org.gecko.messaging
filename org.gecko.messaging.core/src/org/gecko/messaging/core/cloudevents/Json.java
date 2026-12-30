@@ -127,6 +127,82 @@ public final class Json {
 	}
 
 	/**
+	 * Returns the text of a member's value as it stands in an object: numbers, escapes and space
+	 * inside it as its sender wrote them, which a value read and written again is not.
+	 *
+	 * @param object the text of a JSON object that {@link #parseObject(String)} takes
+	 * @param name the name of the member, as it is written in the text
+	 * @return the text of the value, {@code null} if no member is written with that name
+	 */
+	static String memberText(String object, String name) {
+		int i = object.indexOf('{') + 1;
+		while (true) {
+			i = skip(object, i, " \t\r\n,");
+			if (i >= object.length() || object.charAt(i) != '"') {
+				return null;
+			}
+			int key = i + 1;
+			i = valueEnd(object, i);
+			boolean found = i - 1 - key == name.length() && object.startsWith(name, key);
+			i = skip(object, i, " \t\r\n:");
+			int value = i;
+			i = valueEnd(object, i);
+			if (found) {
+				return object.substring(value, i);
+			}
+		}
+	}
+
+	private static int skip(String text, int from, String chars) {
+		int i = from;
+		while (i < text.length() && chars.indexOf(text.charAt(i)) >= 0) {
+			i++;
+		}
+		return i;
+	}
+
+	/** @return the index after the value that starts at {@code from}, in valid JSON */
+	private static int valueEnd(String text, int from) {
+		int depth = 0;
+		boolean inString = false;
+		for (int i = from; i < text.length(); i++) {
+			char c = text.charAt(i);
+			if (inString) {
+				if (c == '\\') {
+					i++;
+				} else if (c == '"') {
+					inString = false;
+					if (depth == 0) {
+						return i + 1;
+					}
+				}
+				continue;
+			}
+			switch (c) {
+				case '"' -> inString = true;
+				case '{', '[' -> depth++;
+				case '}', ']' -> {
+					if (depth == 0) {
+						return i; // of the object around a number or a literal
+					}
+					if (--depth == 0) {
+						return i + 1;
+					}
+				}
+				case ',', ' ', '\t', '\r', '\n' -> {
+					if (depth == 0) {
+						return i;
+					}
+				}
+				default -> {
+					// part of a number or a literal
+				}
+			}
+		}
+		return text.length();
+	}
+
+	/**
 	 * Checks the limits and that the text holds one value, without recursion: the reader below
 	 * then never goes deeper than allowed and never stops before trailing content.
 	 */
