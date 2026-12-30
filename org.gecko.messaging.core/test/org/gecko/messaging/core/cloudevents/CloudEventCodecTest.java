@@ -73,6 +73,28 @@ class CloudEventCodecTest {
 		assertThat(new String(CloudEventCodec.fromStructured(blank).data(), UTF_8)).isEqualTo("  ");
 	}
 
+	/** Read and written again, numbers and escapes came in another form than they were sent. */
+	@Test
+	void jsonDataArrivesAsItWasWritten() {
+		MessageContext json = new SimpleMessageContextBuilder().contentType("application/json").buildContext();
+		for (String data : new String[] { "{\"n\":1.0e3,\"z\":0.10,\"s\":\"\\u00e4\\/\\\"}]\"}", "{ \"a\" : [ 1 , { } ] ,\n\t\"data\":\"x\" }", "[]",
+				"\"\\u0041,\\\\\"", "1.50", "-0", "true", "\"\"" }) {
+			byte[] env = CloudEventCodec.toStructured(ce, json, ByteBuffer.wrap(data.getBytes(UTF_8)));
+			assertThat(new String(CloudEventCodec.fromStructured(env).data(), UTF_8)).isEqualTo(data);
+		}
+		String head = "\"specversion\":\"1.0\",\"id\":\"data\",\"source\":\"/data\",\"type\":\"t\",\"datacontenttype\":\"application/json\"";
+		// of another producer: the member first or last, space around it, a number at the end, its name escaped
+		assertThat(data("{\"data\" : {\"a\":1.0} ," + head + "}")).isEqualTo("{\"a\":1.0}");
+		assertThat(data(" { " + head + " , \"data\" : 1.0 } ")).isEqualTo("1.0");
+		assertThat(data("{" + head + ",\"data\":2.0}")).isEqualTo("2.0");
+		assertThat(data("{\"x\":{\"data\":3}," + head + ",\"data\":[4.0]}")).isEqualTo("[4.0]");
+		assertThat(data("{" + head + ",\"d\\u0061ta\":{\"a\":5}}")).isEqualTo("{\"a\":5}");
+	}
+
+	private static String data(String envelope) {
+		return new String(CloudEventCodec.fromStructured(envelope.getBytes(UTF_8)).data(), UTF_8);
+	}
+
 	@Test
 	void timeIsWrittenAsRfc3339() {
 		MessageContext ctx = new SimpleMessageContextBuilder().buildContext();

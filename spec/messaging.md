@@ -1232,7 +1232,9 @@ headers (as extensions), correlation (`correlationid`), reply-to (`replyto`) and
 (`contentencoding`) for any protocol; such instances therefore additionally announce
 `contentType`, `headers`, `replyTo`, `replyToMany`, `replyToSubscription`,
 `generateCorrelationId`, `generateReplyChannel`. Data is embedded as JSON for `application/json`
-or `*+json` content types if valid JSON, as string for `text/*`, otherwise as `data_base64`.
+or `*+json` content types if valid JSON, as string for `text/*`, otherwise as `data_base64`. JSON
+data reaches the subscriber as its sender wrote it, numbers and escapes unchanged, but without the
+space around it.
 The size limit of the protocol holds for the envelope as it is sent: a publish whose envelope
 exceeds it fails, also when its payload alone was within the limit (binary data grows by a third
 as `data_base64`).
@@ -1450,7 +1452,7 @@ subscriptions may receive it twice.
 | Key | Default | Meaning |
 |---|---|---|
 | `uri` | required | `ws://` or `wss://` base of the channel paths; `wss` with the stores of §2.2.1, host name check of the client on |
-| `keepAliveInterval` | `30` | s; idle timeout is three times that |
+| `keepAliveInterval` | `30` | s, 1 to 86400; idle timeout is three times that |
 | `maxThreads` | `8` | client threads |
 | `maxMessageSize` | `1048576` | bytes, checked before sending, largest message received; announced in `osgi.messaging.maxMessageSize` |
 | `maxPublishSessions` | `16` (min 1) | sessions kept for channels only published to; least recently used closed beyond |
@@ -1515,7 +1517,7 @@ framework is configuration.
 | `fields.required` | no | fields that must be present (non-null); must be in the allow-list |
 | `fields.types` | no | `field:type` with `string`, `long`, `double`, `number`, `boolean`, `map`, `list`, checked on receipt |
 | `cloudevent.attributes` | no (in) | `attribute->field`: CloudEvent attributes (`id`, `source`, `type`, `subject`, `time`, `dataschema`, `specversion`, extensions) put into the event; none without it. They are remote input as the data is: a field set this way is checked against `fields.types`, and the attributes taken, with the id, count against `maxSize` |
-| `strict` | no (in) | `true`: an event with fields outside the allow-list is dropped instead of filtered |
+| `strict` | no (in) | `true`: an event with fields outside the allow-list is dropped instead of filtered. Anything but `true` or `false` fails the activation, as for `relayImported` |
 | `maxSize` | no | largest JSON data in bytes, both directions, inbound together with the id and the attributes taken; default 65536, MUST be positive |
 | `node.id` | no (out) | CloudEvent `source`; default the framework UUID |
 | `qos` | no (out) | `osgi.messaging.qos` of the published messages |

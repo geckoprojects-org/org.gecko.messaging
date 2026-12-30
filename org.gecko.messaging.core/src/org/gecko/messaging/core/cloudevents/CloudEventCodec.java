@@ -255,9 +255,10 @@ public final class CloudEventCodec {
 	 * @throws MessagingException if the envelope is no valid CloudEvent
 	 */
 	public static Structured fromStructured(byte[] envelope) {
+		String text = new String(envelope, UTF_8);
 		Map<String, Object> m;
 		try {
-			m = Json.parseObject(new String(envelope, UTF_8));
+			m = Json.parseObject(text);
 		} catch (IllegalArgumentException e) {
 			throw new MessagingException("No valid CloudEvents JSON envelope: " + e.getMessage(), e);
 		}
@@ -301,12 +302,12 @@ public final class CloudEventCodec {
 			} catch (IllegalArgumentException e) {
 				throw new MessagingException("The CloudEvents member 'data_base64' is no base64", e);
 			}
-		} else if (d instanceof Map || d instanceof List) {
-			data = Json.write(d).getBytes(UTF_8);
-		} else if (d instanceof String s) {
-			data = isJson(text(m, "datacontenttype")) ? quoted(s) : s.getBytes(UTF_8);
+		} else if (d instanceof String s && !isJson(text(m, "datacontenttype"))) {
+			data = s.getBytes(UTF_8);
 		} else if (d != null) {
-			data = d.toString().getBytes(UTF_8);
+			// as its sender wrote it; written anew only if the name "data" itself came with escapes
+			String written = Json.memberText(text, "data");
+			data = (written != null ? written : Json.write(d)).getBytes(UTF_8);
 		} else {
 			data = new byte[0];
 		}
@@ -361,12 +362,6 @@ public final class CloudEventCodec {
 		} catch (IllegalArgumentException e) {
 			return false;
 		}
-	}
-
-	private static byte[] quoted(String s) {
-		StringBuilder b = new StringBuilder();
-		Json.quote(b, s);
-		return b.toString().getBytes(UTF_8);
 	}
 
 	/**
