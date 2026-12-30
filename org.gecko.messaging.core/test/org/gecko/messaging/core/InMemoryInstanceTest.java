@@ -639,6 +639,58 @@ class InMemoryInstanceTest {
 	}
 
 	/** A queue nobody receives from, and a subscriber that stalls the broker, held messages without end. */
+	/** The one thread of the broker waited in the full buffer of one subscriber, and nobody got anything. */
+	@Test
+	void aStalledSubscriberHoldsUpNoOtherInstance() throws Exception {
+		InMemoryInstance stalled = start(Map.of("bufferSize", 1, "queuePolicy", "BLOCK"));
+		InMemoryInstance bystander = start();
+		CountDownLatch release = new CountDownLatch(1);
+		List<String> slow = new CopyOnWriteArrayList<>();
+		stalled.subscribe("t/#").forEach(m -> {
+			awaitQuietly(release);
+			slow.add(text(m));
+		});
+		List<Message> all = collect(bystander.subscribe("t/#"));
+		List<Message> work = collect(bystander.subscribe(bystander.newBuilder().channel("q").extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE).buildContext()));
+		List<String> sent = IntStream.range(0, 50).mapToObj(n -> "m" + n).toList();
+		for (String m : sent) {
+			bystander.publish(text(bystander, "t/a", m), null).getValue();
+		}
+		bystander.publish(bystander.newBuilder().channel("q").extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE).buildMessage(), null)
+				.getValue();
+
+		await(() -> all.size() == 50 && work.size() == 1);
+		assertThat(all).extracting(InMemoryInstanceTest::text).containsExactlyElementsOf(sent);
+		assertThat(slow).isEmpty();
+
+		release.countDown();
+		await(() -> slow.size() == 50);
+		assertThat(slow).as("late, but all and in order").containsExactlyElementsOf(sent);
+	}
+
+	/** What the broker has for a queue receiver that goes is delivered to another one. */
+	@Test
+	void whatWaitsForAStalledQueueReceiverGoesToAnotherWhenItLeaves() throws Exception {
+		InMemoryInstance stalled = start(Map.of("bufferSize", 1, "queuePolicy", "BLOCK"));
+		CountDownLatch release = new CountDownLatch(1);
+		AtomicInteger taken = new AtomicInteger();
+		stalled.subscribe(stalled.newBuilder().channel("q").extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE).buildContext()).forEach(m -> {
+			taken.incrementAndGet();
+			awaitQuietly(release);
+		});
+		InMemoryInstance other = start();
+		for (int n = 0; n < 20; n++) {
+			other.publish(other.newBuilder().channel("q").extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE)
+					.content(ByteBuffer.wrap(("m" + n).getBytes(UTF_8))).buildMessage(), null).getValue();
+		}
+		await(() -> taken.get() == 1);
+		List<Message> rest = collect(other.subscribe(other.newBuilder().channel("q").extensionEntry(EXTENSION_CHANNEL_TYPE, CHANNEL_TYPE_QUEUE).buildContext()));
+		stalled.stop();
+		release.countDown();
+		// the one in the handler of the instance that stopped may count as taken or come again
+		await(() -> rest.stream().map(InMemoryInstanceTest::text).distinct().count() >= 19);
+	}
+
 	@Test
 	void whatWaitsInTheBrokerIsBounded() throws Exception {
 		InMemoryInstance i = start(Map.of("bufferSize", 1, "queuePolicy", "BLOCK"));
@@ -669,6 +721,14 @@ class InMemoryInstanceTest {
 			Thread.sleep(10);
 		}
 		assertThat(after).as("delivered again").isNotEmpty();
+	}
+
+	private static void awaitQuietly(CountDownLatch latch) {
+		try {
+			latch.await();
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
 	}
 
 	private static int publishesUntilRefused(InMemoryInstance i, Supplier<Message> message) throws Exception {
@@ -1288,7 +1348,7 @@ class InMemoryInstanceTest {
 		i.subscribe("c").forEach(m -> got.add("m"));
 		i.publish(i.newBuilder().channel("c").buildMessage(), null).getValue();
 		await(() -> got.size() == 1);
-		assertThat(brokerThreads(name)).as("while in use").isEqualTo(1);
+		assertThat(brokerThreads(name)).as("while in use: the broker's and one of the instance").isEqualTo(2);
 
 		i.stop();
 
@@ -1313,7 +1373,7 @@ class InMemoryInstanceTest {
 	}
 
 	private static long brokerThreads(String name) {
-		return Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().equals("memory-broker-" + name)).count();
+		return Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().startsWith("memory-broker-" + name)).count();
 	}
 
 }

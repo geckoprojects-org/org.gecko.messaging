@@ -23,7 +23,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,11 +38,13 @@ import org.gecko.messaging.core.SubscriptionHandle;
 /**
  * A broker in the JVM. Topics follow MQTT wildcard rules ({@code +}, {@code #}); queues deliver
  * each message to one subscriber, round robin, and re-queue a rejected message once on request.
- * Deliveries run on one thread per broker, like a network would decouple them. A message to a queue
- * nobody receives from waits there for the first receiver.
+ * One thread per broker routes the messages and one per connection delivers them, like a network
+ * would decouple them: a subscriber that holds up its connection holds up nobody else. A message to
+ * a queue nobody receives from waits there for the first receiver.
  * <p>
  * What waits is bounded: a publish fails while {@value #MAX_WAITING} messages or
- * {@value #MAX_WAITING_BYTES} bytes wait for the delivering thread, or in the queue it goes to.
+ * {@value #MAX_WAITING_BYTES} bytes wait for the routing thread, in the queue it goes to, or for a
+ * connection that subscribes its channel.
  * <p>
  * As the reference of every feature: QoS 1 and 2 are met by an in-process delivery that does not
  * lose messages; a time-to-live applies to the kept message, the retained one (others are
@@ -52,17 +53,17 @@ import org.gecko.messaging.core.SubscriptionHandle;
 public final class InMemoryBroker {
 
 	private static final Map<String, InMemoryBroker> BROKERS = new ConcurrentHashMap<>();
-	/** How long the delivering thread of an idle broker stays. */
+	/** How long the threads of an idle broker and its connections stay. */
 	private static final long IDLE_MILLIS = 2_000;
 
-	/** Messages that may wait for the delivering thread, and in each queue. */
+	/** Messages that may wait for the routing thread, for each connection and in each queue. */
 	static final int MAX_WAITING = 100_000;
-	/** Bytes that may wait for the delivering thread, and in each queue. */
+	/** Bytes that may wait for the routing thread, for each connection and in each queue. */
 	static final long MAX_WAITING_BYTES = 64L * 1024 * 1024;
 
 	private final String name;
 	private final Backlog undelivered = new Backlog();
-	/** By channel, the queues that were used; filled and emptied by the delivering thread only. */
+	/** By channel, the queues that were used; filled and emptied by the routing thread only. */
 	private final Map<String, Queue> queues = new ConcurrentHashMap<>();
 	private final Set<Connection> connections = ConcurrentHashMap.newKeySet();
 	private final Map<String, Envelope> retained = new ConcurrentHashMap<>();
@@ -123,10 +124,34 @@ public final class InMemoryBroker {
 
 		private final InMemoryInstance owner;
 		private final Map<Long, SubscriptionHandle> subscriptions = new ConcurrentHashMap<>();
+		/** The messages routed to this connection, in their order; a full buffer blocks here. */
+		private final ExecutorService deliveries;
+		private final Backlog backlog = new Backlog();
 		private volatile boolean open = true;
 
 		Connection(InMemoryInstance owner) {
 			this.owner = owner;
+			this.deliveries = oneThread("memory-broker-" + name + "-" + owner.getName());
+		}
+
+		private void deliver(SubscriptionHandle handle, Envelope e, int redelivery) {
+			backlog.add(e);
+			deliveries.execute(() -> {
+				try {
+					if (subscriptions.containsKey(handle.id())) {
+						InMemoryBroker.this.deliver(handle, e, redelivery);
+					} else if (isQueue(handle.context())) {
+						// the receiver left meanwhile: for another one
+						delivery.execute(() -> route(e, redelivery));
+					}
+				} finally {
+					backlog.remove(e);
+				}
+			});
+		}
+
+		private boolean subscribes(SimpleMessageContext published) {
+			return subscriptions.values().stream().anyMatch(h -> receives(h, published));
 		}
 
 		void subscribe(SubscriptionHandle handle) {
@@ -165,6 +190,11 @@ public final class InMemoryBroker {
 			if (!undelivered.hasRoom(payload.length) || q != null && !q.backlog.hasRoom(payload.length)) {
 				throw new IllegalStateException("Too much waits for delivery on broker " + name + ", channel " + context.getChannel());
 			}
+			for (Connection c : connections) {
+				if (!c.backlog.hasRoom(payload.length) && c.subscribes(context)) {
+					throw new IllegalStateException("Too much waits for a subscriber of channel " + context.getChannel() + " on broker " + name);
+				}
+			}
 			Long ttl = Extensions.number(context.getExtensions().get(MessagingConstants.EXTENSION_TIME_TO_LIVE));
 			// the time-to-live counts for what is kept: the retained message, and what waits in a queue
 			long expires = ttl == null ? Long.MAX_VALUE : System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0, ttl));
@@ -200,15 +230,21 @@ public final class InMemoryBroker {
 
 	private InMemoryBroker(String name) {
 		this.name = name;
-		// one thread, for the order; it ends when idle, so that a broker nobody uses any more keeps
-		// no thread, and with it no class loader of a bundle that was stopped
+		this.delivery = oneThread("memory-broker-" + name);
+	}
+
+	/**
+	 * One thread, for the order; it ends when idle, so that a broker nobody uses any more keeps no
+	 * thread, and with it no class loader of a bundle that was stopped.
+	 */
+	private static ExecutorService oneThread(String threadName) {
 		ThreadPoolExecutor one = new ThreadPoolExecutor(1, 1, IDLE_MILLIS, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(), r -> {
-			Thread t = new Thread(r, "memory-broker-" + name);
+			Thread t = new Thread(r, threadName);
 			t.setDaemon(true);
 			return t;
 		});
 		one.allowCoreThreadTimeOut(true);
-		this.delivery = one;
+		return one;
 	}
 
 	/**
@@ -286,9 +322,9 @@ public final class InMemoryBroker {
 		if (isQueue(e.context())) {
 			// what waits longer goes first
 			drain(channel);
-			SubscriptionHandle receiver = receiver(channel);
+			Receiver receiver = receiver(channel);
 			if (receiver != null) {
-				deliver(receiver, e, redelivery);
+				receiver.connection().deliver(receiver.handle(), e, redelivery);
 			} else {
 				Queue q = queues.computeIfAbsent(channel, k -> new Queue());
 				q.waiting.add(new Waiting(e, redelivery));
@@ -298,28 +334,41 @@ public final class InMemoryBroker {
 		}
 		for (Connection c : connections) {
 			for (SubscriptionHandle h : c.subscriptions.values()) {
-				if (!isQueue(h.context()) && matches(h.channel(), channel)
-						&& (h.channelExtension() == null || h.channelExtension().equals(e.context().getChannelExtension()))) {
-					deliver(h, e, redelivery);
+				if (receives(h, e.context())) {
+					c.deliver(h, e, redelivery);
 				}
 			}
 		}
 	}
 
+	/** Whether a subscription takes a message: of the topics that match, or of its queue. */
+	private static boolean receives(SubscriptionHandle h, SimpleMessageContext published) {
+		boolean queue = isQueue(published);
+		if (queue != isQueue(h.context())) {
+			return false;
+		}
+		return queue ? published.getChannel().equals(h.channel())
+				: matches(h.channel(), published.getChannel())
+						&& (h.channelExtension() == null || h.channelExtension().equals(published.getChannelExtension()));
+	}
+
+	private record Receiver(Connection connection, SubscriptionHandle handle) {
+	}
+
 	/** The next receiver of a queue, {@code null} if it has none. */
-	private SubscriptionHandle receiver(String channel) {
-		List<SubscriptionHandle> candidates = new ArrayList<>();
+	private Receiver receiver(String channel) {
+		List<Receiver> candidates = new ArrayList<>();
 		for (Connection c : connections) {
 			for (SubscriptionHandle h : c.subscriptions.values()) {
 				if (isQueue(h.context()) && channel.equals(h.channel())) {
-					candidates.add(h);
+					candidates.add(new Receiver(c, h));
 				}
 			}
 		}
 		return candidates.isEmpty() ? null : candidates.get(Math.floorMod(roundRobin.getAndIncrement(), candidates.size()));
 	}
 
-	/** Delivers what waits in a queue as long as it has a receiver; on the delivering thread. */
+	/** Delivers what waits in a queue as long as it has a receiver; on the routing thread. */
 	private void drain(String channel) {
 		Queue q = queues.get(channel);
 		if (q == null) {
@@ -330,13 +379,13 @@ public final class InMemoryBroker {
 				q.backlog.remove(q.waiting.poll().envelope());
 				continue;
 			}
-			SubscriptionHandle receiver = receiver(channel);
+			Receiver receiver = receiver(channel);
 			if (receiver == null) {
 				return;
 			}
 			Waiting next = q.waiting.poll();
 			q.backlog.remove(next.envelope());
-			deliver(receiver, next.envelope(), next.redelivery());
+			receiver.connection().deliver(receiver.handle(), next.envelope(), next.redelivery());
 		}
 		queues.remove(channel);
 	}

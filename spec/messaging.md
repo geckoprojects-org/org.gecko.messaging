@@ -965,7 +965,8 @@ carry the header `replysession` and are not delivered to the application:
    the handler arrive on C; those
    before the handler connects its stream are held (at most `bufferSize`, the oldest first out).
 3. When the requester connects `receive()`, it sends `ready` on C; only then the responder
-   publishes the handler's stream to R — from a worker, never a protocol thread. Nothing is
+   publishes the handler's stream to R — on a virtual thread of the session, never a protocol
+   thread nor a worker: it may wait there for the requester's credit as long as the session lives. Nothing is
    sent before the requester listens.
 4. Either side sends `ping` when it has sent nothing for a third of the lease, and ends the
    session when it heard nothing from the other side for the lease (`TimeoutException`).
@@ -1480,7 +1481,7 @@ counterpart of §13.5. It keeps nothing — a message reaches the sessions open 
 | Item | Value |
 |---|---|
 | Protocol / factory PID | `memory` / `org.gecko.messaging.memory` |
-| Broker | in the JVM, named by `uri` `memory://<broker>`, default `default`; instances on the same broker talk to each other; one delivery thread per broker |
+| Broker | in the JVM, named by `uri` `memory://<broker>`, default `default`; instances on the same broker talk to each other; one routing thread per broker and one delivery thread per connected instance, both only while in use |
 | Channels | MQTT topic matching (`+`, `#`, `/`); queues round robin; extension must match if the subscription has one |
 | Features | all except `cloudEvents` (which follows the configuration) |
 | Purpose | tests of messaging applications and the reference TCK run without external broker |
@@ -1489,8 +1490,9 @@ QoS 1 and 2 are met by lossless in-process delivery; `timeToLive` applies to the
 message and to one that waits in a queue — an expired one reaches no later subscriber, others are
 delivered at once; `durable` channels last as long as the broker. A message to a queue nobody
 receives from waits for the first receiver. A single message has no size limit, but what waits is
-bounded: a publish fails while 100 000 messages or 64 MiB wait for the delivering thread, or in the
-queue the message goes to. `InMemoryBroker`
+bounded: a publish fails while 100 000 messages or 64 MiB wait for the routing thread, in the queue
+the message goes to, or for an instance that subscribes its channel. A stalled subscriber holds up
+its own instance, no other one on the broker. `InMemoryBroker`
 offers `dropConnections()` and `setAvailable(boolean)` for tests.
 
 ### 13.8 Typed Event Bridge (`org.gecko.messaging.typedevent`)
@@ -1516,7 +1518,7 @@ framework is configuration.
 | `fields` | yes | allow-list: fields that pass, dotted paths for nested maps (`meta.owner`); a route without it is not active |
 | `fields.required` | no | fields that must be present (non-null); must be in the allow-list |
 | `fields.types` | no | `field:type` with `string`, `long`, `double`, `number`, `boolean`, `map`, `list`, checked on receipt |
-| `cloudevent.attributes` | no (in) | `attribute->field`: CloudEvent attributes (`id`, `source`, `type`, `subject`, `time`, `dataschema`, `specversion`, extensions) put into the event; none without it. They are remote input as the data is: a field set this way is checked against `fields.types`, and the attributes taken, with the id, count against `maxSize` |
+| `cloudevent.attributes` | no (in) | `attribute->field`: CloudEvent attributes (`id`, `source`, `type`, `subject`, `time`, `dataschema`, `specversion`, extensions) put into the event; none without it. They are remote input as the data is: a field set this way is checked against `fields.types`, and the attributes taken, with the id, count against `maxSize`; the field is one of the event itself, without a dot |
 | `strict` | no (in) | `true`: an event with fields outside the allow-list is dropped instead of filtered. Anything but `true` or `false` fails the activation, as for `relayImported` |
 | `maxSize` | no | largest JSON data in bytes, both directions, inbound together with the id and the attributes taken; default 65536, MUST be positive |
 | `node.id` | no (out) | CloudEvent `source`; default the framework UUID |

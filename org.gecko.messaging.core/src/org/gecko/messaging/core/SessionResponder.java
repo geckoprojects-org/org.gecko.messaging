@@ -244,7 +244,9 @@ final class SessionResponder {
 			grant(message);
 			// never on the thread of the protocol: a synchronous source pushes all its messages in
 			// the thread that connects it, and would hold up every delivery of the connection
-			instance.workers().execute(this::startResponses);
+			// Nor on a worker: there it waits for the credit of the requester, who may never grant any
+			// more, and as many such sessions as there are workers would stop the instance.
+			Thread.ofVirtual().name(instance.getName() + "-session").start(this::startResponses);
 		} else if ("close".equals(kind)) {
 			// the requester left: nothing more to tell it
 			end(null, false);
