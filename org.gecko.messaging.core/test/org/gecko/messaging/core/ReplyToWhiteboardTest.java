@@ -173,10 +173,44 @@ class ReplyToWhiteboardTest {
 		assertThat(controls("close")).isEmpty();
 	}
 
+	/** With as many as there are workers nothing else of the instance was handled any more. */
+	@Test
+	void requestersThatGrantNothingMoreHoldNoWorker() throws Exception {
+		AtomicInteger pushed = new AtomicInteger();
+		startSessions(2, (request, messages, builders) -> new PushStreamProvider().streamOf(IntStream.range(0, 5).mapToObj(n -> {
+			pushed.incrementAndGet();
+			return builders.get().buildMessage();
+		})));
+		for (String id : List.of("one", "two")) {
+			openSession(id);
+			await(() -> accepted(id) != null);
+			// one message, and from then on only pings
+			session(String.valueOf(accepted(id).getHeaders().get(HEADER_SESSION_CHANNEL)), id,
+					Map.of(HEADER_SESSION, "ready", HEADER_SESSION_GRANTED, 1));
+		}
+		await(() -> pushed.get() >= 4);
+		CountDownLatch free = new CountDownLatch(2);
+		for (int i = 0; i < 2; i++) {
+			instance.workers().execute(() -> {
+				free.countDown();
+				try {
+					free.await(5, TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			});
+		}
+		assertThat(free.await(2, TimeUnit.SECONDS)).as("both workers are free").isTrue();
+	}
+
 	private static final long CONFIRM = 400;
 
 	private void startSessions(ReplyToSessionHandler handler) throws Exception {
-		instance = new ByHandInstance(Map.of("maxSessions", 2, "sessionLease", CONFIRM), subscriptions, published, unconfirmed);
+		startSessions(4, handler);
+	}
+
+	private void startSessions(int workers, ReplyToSessionHandler handler) throws Exception {
+		instance = new ByHandInstance(Map.of("maxSessions", 2, "sessionLease", CONFIRM, "workerThreads", workers), subscriptions, published, unconfirmed);
 		instance.startStandalone();
 		await(() -> instance.getConnectionState() == ConnectionState.CONNECTED);
 		whiteboard = new ReplyToWhiteboard(instance, context(handler));

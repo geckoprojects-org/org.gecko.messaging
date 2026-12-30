@@ -965,7 +965,8 @@ carry the header `replysession` and are not delivered to the application:
    the handler arrive on C; those
    before the handler connects its stream are held (at most `bufferSize`, the oldest first out).
 3. When the requester connects `receive()`, it sends `ready` on C; only then the responder
-   publishes the handler's stream to R — from a worker, never a protocol thread. Nothing is
+   publishes the handler's stream to R — on a virtual thread of the session, never a protocol
+   thread nor a worker: it may wait there for the requester's credit as long as the session lives. Nothing is
    sent before the requester listens.
 4. Either side sends `ping` when it has sent nothing for a third of the lease, and ends the
    session when it heard nothing from the other side for the lease (`TimeoutException`).
@@ -1517,7 +1518,7 @@ framework is configuration.
 | `fields` | yes | allow-list: fields that pass, dotted paths for nested maps (`meta.owner`); a route without it is not active |
 | `fields.required` | no | fields that must be present (non-null); must be in the allow-list |
 | `fields.types` | no | `field:type` with `string`, `long`, `double`, `number`, `boolean`, `map`, `list`, checked on receipt |
-| `cloudevent.attributes` | no (in) | `attribute->field`: CloudEvent attributes (`id`, `source`, `type`, `subject`, `time`, `dataschema`, `specversion`, extensions) put into the event; none without it. They are remote input as the data is: a field set this way is checked against `fields.types`, and the attributes taken, with the id, count against `maxSize` |
+| `cloudevent.attributes` | no (in) | `attribute->field`: CloudEvent attributes (`id`, `source`, `type`, `subject`, `time`, `dataschema`, `specversion`, extensions) put into the event; none without it. They are remote input as the data is: a field set this way is checked against `fields.types`, and the attributes taken, with the id, count against `maxSize`; the field is one of the event itself, without a dot |
 | `strict` | no (in) | `true`: an event with fields outside the allow-list is dropped instead of filtered. Anything but `true` or `false` fails the activation, as for `relayImported` |
 | `maxSize` | no | largest JSON data in bytes, both directions, inbound together with the id and the attributes taken; default 65536, MUST be positive |
 | `node.id` | no (out) | CloudEvent `source`; default the framework UUID |
