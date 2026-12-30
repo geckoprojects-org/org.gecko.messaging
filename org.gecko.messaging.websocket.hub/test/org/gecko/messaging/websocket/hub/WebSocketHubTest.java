@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.lang.annotation.Annotation;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -143,6 +144,46 @@ class WebSocketHubTest {
 		sa.sendBinary(ByteBuffer.wrap("hello".getBytes()), Callback.NOOP);
 		assertThat(a.received.poll(5, TimeUnit.SECONDS)).as("the sender too").isEqualTo("hello");
 		assertThat(b.received.poll(5, TimeUnit.SECONDS)).isEqualTo("hello");
+	}
+
+	/** Clients that vanish without a word, more than maxConnections: none keeps its place, whatever it had reached. */
+	@Test
+	void clientsThatVanishKeepNoPlace() throws Exception {
+		String upgrade = "GET /gone HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+				+ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+		for (int round = 0; round < 5; round++) {
+			List<Socket> sockets = new ArrayList<>();
+			for (int i = 0; i < 12; i++) {
+				Socket s = new Socket("localhost", PORT);
+				sockets.add(s);
+				s.setSoTimeout(5000);
+				if (i % 3 > 0) {
+					// every third sends half a request only
+					s.getOutputStream().write((i % 3 == 1 ? upgrade.substring(0, 40) : upgrade).getBytes());
+				}
+				if (i % 3 == 2) {
+					assertThat(s.getInputStream().read()).as("the answer to the upgrade").isEqualTo('H');
+				}
+			}
+			await("the sessions of round " + round, 4);
+			for (Socket s : sockets) {
+				s.setSoLinger(true, 0); // a reset, no goodbye
+				s.close();
+			}
+			await("sessions left of round " + round, 0);
+		}
+		Collector here = new Collector();
+		connect(here, null).sendBinary(ByteBuffer.wrap("room".getBytes()), Callback.NOOP);
+		assertThat(here.received.poll(5, TimeUnit.SECONDS)).isEqualTo("room");
+		assertThat(hub.queuedBytes()).isZero();
+	}
+
+	private void await(String what, int sessions) throws InterruptedException {
+		long end = System.currentTimeMillis() + 5000;
+		while (hub.sessions() != sessions && System.currentTimeMillis() < end) {
+			Thread.sleep(5);
+		}
+		assertThat(hub.sessions()).as(what).isEqualTo(sessions);
 	}
 
 	/** Reads nothing: it demands no frame. Without these methods Jetty would read on by itself. */

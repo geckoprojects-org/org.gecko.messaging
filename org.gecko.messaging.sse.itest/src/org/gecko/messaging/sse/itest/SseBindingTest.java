@@ -393,6 +393,35 @@ public class SseBindingTest {
 		});
 	}
 
+	/** Browsers whose machine or line is gone: a reset instead of an end, on streams with and without events. */
+	@Test
+	void clientsThatVanishKeepNoPlace() throws Exception {
+		MessagePublisher p = instance("gone", Map.of(SseConstants.MAX_CONNECTIONS, 6L, SseConstants.HEARTBEAT, 1L));
+		for (int round = 0; round < 4; round++) {
+			List<Socket> sockets = new ArrayList<>();
+			// from the second round on only in the places of those that vanished
+			await("six places in round " + round, () -> {
+				Socket s = new Socket("localhost", Integer.parseInt(context.getProperty("itest.port")));
+				closeables.add(s);
+				s.setSoTimeout(5000);
+				s.getOutputStream().write(("GET " + path("gone", sockets.size() % 2 == 0 ? "busy" : "quiet")
+						+ " HTTP/1.1\r\nHost: localhost\r\n\r\n").getBytes(UTF_8));
+				if (new String(s.getInputStream().readNBytes(12), UTF_8).equals("HTTP/1.1 200")) {
+					sockets.add(s);
+				} else {
+					s.close();
+				}
+				return sockets.size() == 6;
+			});
+			assertThat(status("GET", path("gone", "c"), Map.of())).as("all places taken").isEqualTo(503);
+			for (Socket s : sockets) {
+				s.setSoLinger(true, 0);
+				s.close();
+			}
+			publish(p, "busy", "e" + round, "org.gecko.itest.gone", "1");
+		}
+	}
+
 	@Test
 	void aMessageAboveMaxMessageSizeIsRefused() throws Exception {
 		MessagePublisher p = instance("size", Map.of(SseConstants.MAX_MESSAGE_SIZE, 512L));
