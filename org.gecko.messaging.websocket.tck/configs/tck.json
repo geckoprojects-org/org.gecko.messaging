@@ -8,6 +8,7 @@
 		"uri": "ws://localhost:18091/messaging",
 		"reconnectDelay:Long": 50,
 		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0,
 		"connectTimeout:Long": 3000
 	},
 	"org.gecko.messaging.websocket~tckce": {
@@ -15,6 +16,7 @@
 		"uri": "ws://localhost:18091/messaging",
 		"reconnectDelay:Long": 50,
 		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0,
 		"connectTimeout:Long": 3000,
 		"cloudEvents": "structured"
 	},
@@ -25,6 +27,7 @@
 		"keepAliveInterval:Long": 2,
 		"bufferSize:Long": 256,
 		"reconnectDelay:Long": 50,
-		"reconnectMaxDelay:Long": 200
+		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0
 	}
 }

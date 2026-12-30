@@ -194,7 +194,10 @@ public final class Tck {
 	public MessageContextBuilder builder() {
 		service(MessageContextBuilder.class);
 		ServiceObjects<MessageContextBuilder> objects = context.getServiceObjects(reference(MessageContextBuilder.class));
-		return objects.getService();
+		MessageContextBuilder builder = objects.getService();
+		// it stays usable; kept, the framework would hold every builder until this bundle stops
+		objects.ungetService(builder);
+		return builder;
 	}
 
 	/** @return the features the instance announces */

@@ -12,7 +12,7 @@
 	${tck.runrequires}
 
 -runproperties.load: \
-	tester.names=org.gecko.messaging.tck.LoadTest,\
+	tester.names=org.gecko.messaging.tck.${env;LOAD_TEST;LoadTest},\
 	org.gecko.messaging.tck.load=short,\
 	org.gecko.messaging.tck.load.scale=${env;LOAD_SCALE;1},\
 	org.gecko.messaging.tck.load.payload=${env;LOAD_PAYLOAD;1024},\
