@@ -211,13 +211,13 @@ class CostTest {
 		ByteBuffer payload = ByteBuffer.allocateDirect(size);
 		long least = Long.MAX_VALUE;
 		for (int round = 0; round < 7; round++) {
-			long before = allocated();
+			Map<Long, Long> before = allocated();
 			for (int n = 0; n < MESSAGES; n++) {
 				operation.run(payload);
 			}
 			// what the threads of the instance still do for the last operation
 			Thread.sleep(20);
-			long bytes = (allocated() - before) / MESSAGES;
+			long bytes = allocatedSince(before) / MESSAGES;
 			if (round >= 2) {
 				least = Math.min(least, bytes);
 			}
@@ -225,10 +225,25 @@ class CostTest {
 		return least;
 	}
 
-	private static long allocated() {
+	/** @return by thread, the bytes it allocated so far */
+	private static Map<Long, Long> allocated() {
+		long[] ids = THREADS.getAllThreadIds();
+		long[] bytes = THREADS.getThreadAllocatedBytes(ids);
+		Map<Long, Long> byThread = new HashMap<>();
+		for (int i = 0; i < ids.length; i++) {
+			byThread.put(ids[i], Math.max(0, bytes[i]));
+		}
+		return byThread;
+	}
+
+	/**
+	 * Thread by thread: in a sum over all of them, one of an earlier test that ends meanwhile takes
+	 * with it what it ever allocated, and the difference became negative.
+	 */
+	private static long allocatedSince(Map<Long, Long> before) {
 		long sum = 0;
-		for (long bytes : THREADS.getThreadAllocatedBytes(THREADS.getAllThreadIds())) {
-			sum += Math.max(0, bytes);
+		for (Map.Entry<Long, Long> now : allocated().entrySet()) {
+			sum += Math.max(0, now.getValue() - before.getOrDefault(now.getKey(), 0L));
 		}
 		return sum;
 	}
