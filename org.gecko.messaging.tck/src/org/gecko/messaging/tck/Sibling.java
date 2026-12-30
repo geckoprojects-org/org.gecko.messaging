@@ -146,6 +146,20 @@ final class Sibling implements AutoCloseable {
 		}
 	}
 
+	/**
+	 * Changes the configuration and waits for the instance that comes with it.
+	 *
+	 * @param extra the configuration that differs from the present one
+	 * @throws Exception if the configuration cannot be changed
+	 */
+	void update(Map<String, Object> extra) throws Exception {
+		ServiceReference<MessageServiceRuntime> old = runtimeReference();
+		Dictionary<String, Object> props = configuration.getProperties();
+		extra.forEach(props::put);
+		configuration.update(props);
+		tck.await("the updated sibling", () -> runtimeReference() != null && !runtimeReference().equals(old));
+	}
+
 	@Override
 	public void close() throws Exception {
 		if (closed) {

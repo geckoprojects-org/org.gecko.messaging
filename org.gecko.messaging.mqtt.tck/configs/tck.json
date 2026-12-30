@@ -5,6 +5,7 @@
 		"uri": "tcp://localhost:11884",
 		"reconnectDelay:Long": 50,
 		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0,
 		"connectTimeout:Long": 3000
 	},
 	"org.gecko.messaging.mqtt~tckce": {
@@ -12,6 +13,7 @@
 		"uri": "tcp://localhost:11884",
 		"reconnectDelay:Long": 50,
 		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0,
 		"connectTimeout:Long": 3000,
 		"cloudEvents": "structured"
 	},
@@ -20,6 +22,7 @@
 		"uri": "tcp://localhost:11884",
 		"reconnectDelay:Long": 50,
 		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0,
 		"connectTimeout:Long": 3000,
 		"cloudEvents": "binary"
 	},
@@ -30,7 +33,8 @@
 		"keepAliveInterval:Long": 2,
 		"bufferSize:Long": 256,
 		"reconnectDelay:Long": 50,
-		"reconnectMaxDelay:Long": 200
+		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0
 	},
 	"org.gecko.messaging.mqtt~tckloadedge": {
 		"osgi.messaging.name": "tck-load-edge",
@@ -39,6 +43,7 @@
 		"keepAliveInterval:Long": 2,
 		"reconnectDelay:Long": 50,
 		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0,
 		"receiveMaximum:Long": 30,
 		"bufferSize:Long": 30,
 		"bufferBytes:Long": 4194304,
@@ -52,6 +57,7 @@
 		"keepAliveInterval:Long": 2,
 		"reconnectDelay:Long": 50,
 		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0,
 		"receiveMaximum:Long": 1000,
 		"bufferSize:Long": 2048,
 		"bufferBytes:Long": 67108864,

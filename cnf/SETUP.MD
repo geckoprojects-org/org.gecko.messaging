@@ -16,5 +16,5 @@ semantic versions in `package-info.java`.
 
 `cnf/ext/fennec.bnd` enables `-library: fennec, fennecTest, fennecJacoco`, resolved from Maven
 Central via `cnf/ext/central.mvn`. The Paho MQTT 5 client is the build of geckoprojects-org/paho,
-`org.geckoprojects.paho:org.eclipse.paho.mqttv5.client:1.3.0-SNAPSHOT` from the Sonatype snapshot
+`org.geckoprojects.paho:org.eclipse.paho.mqttv5.client:1.3.1-SNAPSHOT` from the Sonatype snapshot
 repository.

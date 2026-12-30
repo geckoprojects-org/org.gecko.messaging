@@ -33,18 +33,24 @@ import org.gecko.messaging.api.acknowledge.AcknowledgeType;
  * instead of blocking the protocol's threads. Without an explicit decision a message is accepted
  * when it is taken. A message the buffer discards or that is still in the buffer when the
  * subscription ends is settled as well ({@link #discarded()}, {@link #abandoned()}).
+ * <p>
+ * The message carries this handler for as long as the application keeps it. Once settled, the
+ * handler lets go of the protocol and the subscription: a message kept as the last value must not
+ * keep a connection that is long gone.
  */
 final class AcknowledgeSupport implements AcknowledgeHandler {
 
 	private static final Logger LOG = Logger.getLogger(AcknowledgeSupport.class.getName());
 
 	private final AtomicReference<AcknowledgeType> state;
-	private final Acknowledger acknowledger;
+	/** {@code null} once told, or if the protocol has acknowledged already. Guarded by this. */
+	private Acknowledger acknowledger;
 	private final boolean requeue;
 	private final boolean queue;
 	private final Consumer<Message> postAcknowledge;
 	private final Consumer<Message> postReject;
-	private final SubscriptionHandle handle;
+	/** {@code null} once settled. */
+	private volatile SubscriptionHandle handle;
 	private volatile Message message;
 	/** Accept when taken: neither function, filter nor manual decides. */
 	private boolean acceptWhenTaken;
@@ -204,8 +210,9 @@ final class AcknowledgeSupport implements AcknowledgeHandler {
 			return false;
 		}
 		try {
-			if (acknowledger != null) {
-				acknowledger.reject(requeueIt);
+			Acknowledger protocol = tellOnce();
+			if (protocol != null) {
+				protocol.reject(requeueIt);
 			}
 		} finally {
 			decided(postReject);
@@ -218,8 +225,9 @@ final class AcknowledgeSupport implements AcknowledgeHandler {
 			return false;
 		}
 		try {
-			if (acknowledger != null) {
-				acknowledger.handBack();
+			Acknowledger protocol = tellOnce();
+			if (protocol != null) {
+				protocol.handBack();
 			}
 		} finally {
 			decided(postReject);
@@ -242,9 +250,17 @@ final class AcknowledgeSupport implements AcknowledgeHandler {
 	}
 
 	private void tellAccepted() {
-		if (acknowledger != null) {
-			acknowledger.acknowledge();
+		Acknowledger protocol = tellOnce();
+		if (protocol != null) {
+			protocol.acknowledge();
 		}
+	}
+
+	/** @return the protocol's side for the one thing it is told, or {@code null} if there is nobody to tell */
+	private synchronized Acknowledger tellOnce() {
+		Acknowledger protocol = acknowledger;
+		acknowledger = null;
+		return protocol;
 	}
 
 	private void decided(Consumer<Message> post) {
@@ -264,8 +280,10 @@ final class AcknowledgeSupport implements AcknowledgeHandler {
 		synchronized (this) {
 			done = state.get() != AcknowledgeType.RECEIVED && !acceptPending;
 		}
-		if (done) {
-			handle.openAcknowledgements.remove(this);
+		SubscriptionHandle h = handle;
+		if (done && h != null) {
+			h.openAcknowledgements.remove(this);
+			handle = null;
 		}
 	}
 

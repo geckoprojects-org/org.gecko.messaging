@@ -214,6 +214,26 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 		return token.getSessionPresent();
 	}
 
+	/**
+	 * Says goodbye to the broker and waits until that is sent. Not {@code disconnectForcibly}: it
+	 * waits for an answer MQTT does not know, its full timeout every time.
+	 *
+	 * @return {@code false} if the client is not connected or did not get it out in time
+	 */
+	private static boolean leave(MqttAsyncClient c) {
+		if (!c.isConnected()) {
+			return false;
+		}
+		try {
+			c.disconnect(0).waitForCompletion(1000);
+			return true;
+		} catch (MqttException e) {
+			// not allowed on the callback thread of the client, or the connection just broke
+			LOG.log(Level.FINE, "MQTT disconnect failed", e);
+			return false;
+		}
+	}
+
 	@Override
 	protected void doDisconnect() {
 		MqttAsyncClient c = client;
@@ -223,9 +243,11 @@ public final class Mqtt3Instance extends AbstractMessagingInstance {
 			return;
 		}
 		try {
-			// also while it connects: the client refuses to close then, and left alone it would
-			// keep its socket and threads and could still complete the connect
-			c.disconnectForcibly(0, 1000, c.isConnected());
+			if (!leave(c)) {
+				// also while it connects: the client refuses to close then, and left alone it would
+				// keep its socket and threads and could still complete the connect
+				c.disconnectForcibly(0, 0, false);
+			}
 		} catch (MqttException | RuntimeException e) {
 			LOG.log(Level.FINE, "MQTT disconnect failed", e);
 		}

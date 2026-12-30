@@ -53,8 +53,8 @@ io.netty:netty-codec-base:4.2.20.Final
 io.netty:netty-handler:4.2.20.Final
 
 # --- MQTT 5 and 3.1.1: Paho, the build of geckoprojects-org/paho ---
-org.geckoprojects.paho:org.eclipse.paho.mqttv5.client:1.3.0
-org.geckoprojects.paho:org.eclipse.paho.client.mqttv3:1.3.0
+org.geckoprojects.paho:org.eclipse.paho.mqttv5.client:1.3.1-SNAPSHOT
+org.geckoprojects.paho:org.eclipse.paho.client.mqttv3:1.3.1-SNAPSHOT
 
 # --- WebSocket: Jetty 12 (client, and the server of the embedded hub) ---
 org.eclipse.jetty:jetty-util:12.1.14

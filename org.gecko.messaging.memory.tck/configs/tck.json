@@ -4,13 +4,15 @@
 		"osgi.messaging.name": "tck",
 		"uri": "memory://tck",
 		"reconnectDelay:Long": 50,
-		"reconnectMaxDelay:Long": 200
+		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0
 	},
 	"org.gecko.messaging.memory~tckce": {
 		"osgi.messaging.name": "tck-cloudevents",
 		"uri": "memory://tck-cloudevents",
 		"reconnectDelay:Long": 50,
 		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0,
 		"cloudEvents": "structured"
 	},
 	"org.gecko.messaging.memory~tckcebin": {
@@ -18,6 +20,7 @@
 		"uri": "memory://tck-ce-binary",
 		"reconnectDelay:Long": 50,
 		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0,
 		"cloudEvents": "binary"
 	},
 	"org.gecko.messaging.memory~tckload": {
@@ -25,6 +28,7 @@
 		"uri": "memory://tck-load",
 		"bufferSize:Long": 256,
 		"reconnectDelay:Long": 50,
-		"reconnectMaxDelay:Long": 200
+		"reconnectMaxDelay:Long": 200,
+		"reconnectMaxAttempts:Long": 0
 	}
 }

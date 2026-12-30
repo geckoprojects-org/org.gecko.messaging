@@ -17,6 +17,7 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.gecko.messaging.api.MessagingConstants.EXTENSION_BUFFER_SIZE;
+import static org.gecko.messaging.api.MessagingConstants.EXTENSION_QUEUE_POLICY;
 import static org.gecko.messaging.api.MessagingConstants.MESSAGING_NAME_PROPERTY;
 
 import java.io.BufferedReader;
@@ -601,6 +602,60 @@ class WebSocketInstanceTest {
 			Thread.sleep(10);
 		}
 		assertThat(taken).as("nothing is lost, reading goes on").hasValue(channels * each);
+	}
+
+	/** A publish that opened the session first hid that messages were lost: no warning, not counted. */
+	@Test
+	void aLostSessionIsToldAlsoWhenAPublishOpensTheNextOne() throws Exception {
+		WebSocketInstance slow = new WebSocketInstance(new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "slow", "uri",
+				"ws://localhost:" + PORT + "/m", "connectTimeout", 3000L, "reconnectDelay", 500L)));
+		slow.startStandalone();
+		try {
+			awaitConnected(slow);
+			slow.subscribe("lost").forEach(m -> { });
+			slow.session("lost").dead(new MessagingException("cut off by the test"));
+			slow.publish(message("lost"), null).getValue();
+			assertThat(slow.reopened()).as("before the reconnect delay").isZero();
+			long end = System.currentTimeMillis() + 5000;
+			while (slow.reopened() == 0 && System.currentTimeMillis() < end) {
+				Thread.sleep(20);
+			}
+			assertThat(slow.reopened()).as("sessions opened again").isEqualTo(1);
+		} finally {
+			slow.stop();
+		}
+	}
+
+	/** The answer to the close was not read when reading was held back: the socket stayed until the idle timeout. */
+	@Test
+	void aSessionClosedWhileItsSubscriberStallsLeavesNoSocket() throws Exception {
+		CountDownLatch go = new CountDownLatch(1);
+		try {
+			for (int i = 0; i < 5; i++) {
+				String channel = "stalled/" + i;
+				PushStream<Message> stream = instance.subscribe(instance.newBuilder().channel(channel).extensionEntry(EXTENSION_BUFFER_SIZE, 1)
+						.extensionEntry(EXTENSION_QUEUE_POLICY, "BLOCK").buildContext());
+				stream.forEach(m -> {
+					try {
+						go.await();
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+					}
+				});
+				for (int n = 0; n < 20; n++) {
+					instance.publish(message(channel), null).getValue();
+				}
+				Thread.sleep(50);
+				stream.close();
+			}
+			long end = System.currentTimeMillis() + 5000;
+			while (instance.client().getOpenSessions().size() > 1 && System.currentTimeMillis() < end) {
+				Thread.sleep(20);
+			}
+			assertThat(instance.client().getOpenSessions()).as("only the control session is left").hasSize(1);
+		} finally {
+			go.countDown();
+		}
 	}
 
 	private Message message(String channel) {
