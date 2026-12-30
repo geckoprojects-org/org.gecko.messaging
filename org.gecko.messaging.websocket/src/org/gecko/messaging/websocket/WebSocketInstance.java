@@ -132,7 +132,7 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		} catch (URISyntaxException e) {
 			throw new MessagingException("The 'uri' of a WebSocket instance is no valid URI", e);
 		}
-		this.keepAliveMillis = TimeUnit.SECONDS.toMillis(config.number("keepAliveInterval", 30));
+		this.keepAliveMillis = TimeUnit.SECONDS.toMillis(config.number("keepAliveInterval", 30, 1, 86_400));
 		for (int i = 0; i < opening.length; i++) {
 			opening[i] = new Object();
 		}

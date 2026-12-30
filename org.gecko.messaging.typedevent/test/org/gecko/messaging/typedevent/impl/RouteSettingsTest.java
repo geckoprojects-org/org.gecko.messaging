@@ -16,6 +16,7 @@ package org.gecko.messaging.typedevent.impl;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.gecko.messaging.typedevent.TypedEventBridgeConstants.CHANNEL;
+import static org.gecko.messaging.typedevent.TypedEventBridgeConstants.STRICT;
 import static org.gecko.messaging.typedevent.TypedEventBridgeConstants.CLOUDEVENT_TYPE;
 import static org.gecko.messaging.typedevent.TypedEventBridgeConstants.FIELDS;
 import static org.gecko.messaging.typedevent.TypedEventBridgeConstants.MESSAGING_TARGET;
@@ -47,6 +48,24 @@ class RouteSettingsTest {
 			props.put(MESSAGING_TARGET, none);
 			assertThatThrownBy(() -> new RouteSettings(props)).as("target '%s'", none).isInstanceOf(IllegalArgumentException.class)
 					.hasMessageContaining(MESSAGING_TARGET);
+		}
+	}
+
+	/** Anything but "true" meant "not strict", the unsafe side. */
+	@Test
+	void strictIsTrueOrFalse() {
+		Map<String, Object> props = route();
+		assertThat(new RouteSettings(props).strict).isFalse();
+		for (Object yes : new Object[] { true, "true", " TRUE " }) {
+			props.put(STRICT, yes);
+			assertThat(new RouteSettings(props).strict).as("'%s'", yes).isTrue();
+		}
+		props.put(STRICT, "false");
+		assertThat(new RouteSettings(props).strict).isFalse();
+		for (Object unclear : new Object[] { "yes", "1", "ture" }) {
+			props.put(STRICT, unclear);
+			assertThatThrownBy(() -> new RouteSettings(props)).as("'%s'", unclear).isInstanceOf(IllegalArgumentException.class)
+					.hasMessageContaining(STRICT);
 		}
 	}
 

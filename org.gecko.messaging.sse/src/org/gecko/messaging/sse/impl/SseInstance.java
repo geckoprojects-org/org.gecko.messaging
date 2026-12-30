@@ -65,6 +65,7 @@ public final class SseInstance extends AbstractMessagingInstance {
 	private final long maxMessageSize;
 	private final OutgoingBytes outgoing;
 	private ScheduledFuture<?> heartbeats;
+	private volatile boolean stopped;
 
 	/**
 	 * Creates the instance.
@@ -86,10 +87,10 @@ public final class SseInstance extends AbstractMessagingInstance {
 	/**
 	 * Takes a client in, if there is room.
 	 *
-	 * @return {@code false} if {@code maxConnections} streams are open
+	 * @return {@code false} if {@code maxConnections} streams are open, or the instance stopped
 	 */
 	boolean reserve() {
-		if (open.incrementAndGet() > maxConnections) {
+		if (open.incrementAndGet() > maxConnections || stopped) {
 			open.decrementAndGet();
 			return false;
 		}
@@ -108,6 +109,10 @@ public final class SseInstance extends AbstractMessagingInstance {
 			s.add(client);
 			return s;
 		});
+		if (stopped) {
+			// the request was under way when the instance ended its streams: nobody else ends this one
+			client.close();
+		}
 	}
 
 	void remove(SseClient client) {
@@ -135,13 +140,14 @@ public final class SseInstance extends AbstractMessagingInstance {
 
 	/**
 	 * Checks a channel: a relative path whose segments are neither empty nor {@code .} or
-	 * {@code ..}, so no channel leaves the base path.
+	 * {@code ..}, so no channel leaves the base path, and without control characters, which a
+	 * request may bring in encoded and which would forge lines of a log.
 	 *
 	 * @param channel the channel
 	 * @return {@code true} if valid
 	 */
 	static boolean isValidChannel(String channel) {
-		if (channel == null || channel.isEmpty()) {
+		if (channel == null || channel.isEmpty() || channel.chars().anyMatch(Character::isISOControl)) {
 			return false;
 		}
 		for (String segment : channel.split("/", -1)) {
@@ -185,6 +191,7 @@ public final class SseInstance extends AbstractMessagingInstance {
 
 	@Override
 	protected void doClose() {
+		stopped = true;
 		closeStreams();
 	}
 
@@ -195,7 +202,12 @@ public final class SseInstance extends AbstractMessagingInstance {
 	void closeStreams() {
 		for (Set<SseClient> set : clients.values()) {
 			for (SseClient c : List.copyOf(set)) {
-				c.close();
+				try {
+					c.close();
+				} catch (RuntimeException e) {
+					// the container's; the others end as well
+					LOG.log(Level.FINE, "Closing an SSE client failed", e);
+				}
 			}
 		}
 	}

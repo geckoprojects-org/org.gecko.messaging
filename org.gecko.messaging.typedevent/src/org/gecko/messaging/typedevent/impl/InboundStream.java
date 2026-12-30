@@ -73,6 +73,10 @@ final class InboundStream {
 			try {
 				receiver.accept(m);
 			} catch (RuntimeException e) {
+				if (closed) {
+					// the route went while this one was delivered, and its publisher with it
+					return;
+				}
 				// remote input must not end the subscription
 				drops.drop("not delivered (" + e.getClass().getSimpleName() + ")");
 			}

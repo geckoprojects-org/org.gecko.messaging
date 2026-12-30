@@ -19,6 +19,8 @@ MQTT_TLS_PORT=${MQTT_TLS_PORT:-11887}
 AMQP_TLS_PORT=${AMQP_TLS_PORT:-15677}
 TLS_DIR=${TLS_DIR:-$DIR/../build/tck-tls}
 TLS_PASSWORD=tck-tls
+# the brokers take anybody (Mosquitto) or tck/tck (RabbitMQ): not for the network
+BIND=${BIND:-127.0.0.1}
 MOSQUITTO_IMAGE=${MOSQUITTO_IMAGE:-docker.io/library/eclipse-mosquitto:2.0.20}
 RABBITMQ_IMAGE=${RABBITMQ_IMAGE:-docker.io/library/rabbitmq:4.1-alpine}
 
@@ -80,7 +82,7 @@ up)
 	# mosquitto, the owner of /mosquitto/config: a bind mount or `cp` keeps the owner and mode of
 	# the checkout, which differ between machines, and needs no capability this way.
 	# The certificates go the same way.
-	$RUNTIME run -d --name gecko-msg-mosquitto --user mosquitto -p "$MQTT_PORT:1883" -p "$MQTT_TLS_PORT:8883" \
+	$RUNTIME run -d --name gecko-msg-mosquitto --user mosquitto -p "$BIND:$MQTT_PORT:1883" -p "$BIND:$MQTT_TLS_PORT:8883" \
 		-e MOSQUITTO_CONF="$(cat "$DIR/mosquitto.conf")" \
 		-e TLS_CA="$(cat "$TLS_DIR/ca.crt")" -e TLS_CERT="$(cat "$TLS_DIR/server.crt")" \
 		-e TLS_KEY="$(cat "$TLS_DIR/server.key")" "$MOSQUITTO_IMAGE" \
@@ -91,7 +93,7 @@ up)
 	# through the port mapping does not come from localhost
 	# The TLS listener and its certificates are written before the image's entrypoint starts the
 	# server (as root; the entrypoint then changes to the user rabbitmq, hence readable for all).
-	$RUNTIME run -d --name gecko-msg-rabbitmq -p "$AMQP_PORT:5672" -p "$AMQP_TLS_PORT:5671" \
+	$RUNTIME run -d --name gecko-msg-rabbitmq -p "$BIND:$AMQP_PORT:5672" -p "$BIND:$AMQP_TLS_PORT:5671" \
 		-e RABBITMQ_DEFAULT_USER=tck -e RABBITMQ_DEFAULT_PASS=tck \
 		-e TLS_CA="$(cat "$TLS_DIR/ca.crt")" -e TLS_CERT="$(cat "$TLS_DIR/server.crt")" \
 		-e TLS_KEY="$(cat "$TLS_DIR/server.key")" -e TLS_CONF="$(cat "$DIR/rabbitmq-tls.conf")" "$RABBITMQ_IMAGE" \

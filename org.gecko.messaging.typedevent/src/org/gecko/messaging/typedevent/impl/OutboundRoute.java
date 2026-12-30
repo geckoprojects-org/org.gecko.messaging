@@ -15,6 +15,8 @@ package org.gecko.messaging.typedevent.impl;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.gecko.messaging.api.MessagingConstants.EXTENSION_QOS;
+import static org.gecko.messaging.api.MessagingConstants.FEATURE_QOS;
+import static org.gecko.messaging.api.MessagingConstants.MESSAGING_NAME_PROPERTY;
 import static org.gecko.messaging.typedevent.TypedEventBridgeConstants.*;
 
 import java.nio.ByteBuffer;
@@ -74,9 +76,13 @@ public final class OutboundRoute implements UntypedEventHandler, TypedEventRoute
 		this.source = node != null && !node.toString().isBlank() ? node.toString() : context.getProperty(Constants.FRAMEWORK_UUID);
 		Object q = properties.get(QOS);
 		this.qos = q == null ? null : Integer.valueOf(q.toString().trim());
+		if (qos != null && !Routes.features(instance).contains(FEATURE_QOS)) {
+			// every event would fail
+			throw new IllegalArgumentException(QOS + " is set, but the messaging instance " + instance.get(MESSAGING_NAME_PROPERTY)
+					+ " does not announce qos");
+		}
 		this.drops = new Drops("Outbound route " + settings.topic + " -> " + settings.channel);
-		Object relay = properties.get(RELAY_IMPORTED);
-		this.relayImported = relay != null && Boolean.parseBoolean(relay.toString().trim());
+		this.relayImported = RouteSettings.bool(properties, RELAY_IMPORTED);
 		// without relayImported never what an inbound route delivered: no feedback; with it the
 		// handler counts what was relayed before
 		String filter = relayImported ? null : "(!(" + IMPORTED_ID_FIELD + "=*))";

@@ -199,6 +199,8 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 			// for amqps the client's own default trusts every certificate and checks no host name:
 			// the stores of the instance or the trust of the JVM instead, and the host name checked
 			factory.useSslProtocol(tls.contextOrDefault());
+			// the client does it too since 5.x, but only as a side effect of the line above
+			factory.enableHostnameVerification();
 		}
 		if (config.username() != null) {
 			factory.setUsername(config.username());
@@ -721,7 +723,7 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 		return String.valueOf(v);
 	}
 
-	private static SimpleMessageContext context(SubscriptionHandle handle, Envelope envelope, AMQP.BasicProperties p) {
+	private SimpleMessageContext context(SubscriptionHandle handle, Envelope envelope, AMQP.BasicProperties p) {
 		SimpleMessageContextBuilder b = new SimpleMessageContextBuilder();
 		if (handle.channelExtension() != null) {
 			b.channel(handle.channel(), envelope.getRoutingKey());
@@ -740,7 +742,7 @@ public final class AmqpInstance extends AbstractMessagingInstance {
 				p.getHeaders().forEach((k, v) -> b.header(k, headerOf(v)));
 			}
 		}
-		b.extensionEntry(EXTENSION_QOS, handle.context().getExtensions().getOrDefault(EXTENSION_QOS, QOS_AT_LEAST_ONCE));
+		b.extensionEntry(EXTENSION_QOS, qos(handle.context()));
 		return b.buildSimple();
 	}
 

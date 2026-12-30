@@ -74,6 +74,9 @@ class SseFramesTest {
 		assertThat(SseInstance.isValidChannel("a//b")).isFalse();
 		assertThat(SseInstance.isValidChannel("a/../b")).isFalse();
 		assertThat(SseInstance.isValidChannel("./a")).isFalse();
+		// a request brings them in as %0A
+		assertThat(SseInstance.isValidChannel("a\nWARNING forged")).isFalse();
+		assertThat(SseInstance.isValidChannel("a\u0000b")).isFalse();
 	}
 
 }

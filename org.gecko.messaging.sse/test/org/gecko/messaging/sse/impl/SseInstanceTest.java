@@ -124,6 +124,21 @@ class SseInstanceTest {
 		}
 	}
 
+	/** Its request was past the check when the instance stopped: the stream stayed, without data or heartbeat. */
+	@Test
+	void aStreamThatArrivesWhileTheInstanceStopsEnds() throws Exception {
+		SseInstance instance = new SseInstance(new MessagingConfiguration(Map.of(MESSAGING_NAME_PROPERTY, "sse", "cloudEvents",
+				"structured")));
+		instance.startStandalone();
+		assertThat(instance.reserve()).isTrue();
+		SseClient late = new SseClient("c", context(), 64, instance.outgoing(), instance::remove);
+		instance.stop();
+		instance.add(late);
+		assertThat(late.isClosed()).isTrue();
+		assertThat(instance.openStreams()).isZero();
+		assertThat(instance.reserve()).as("a new request").isFalse();
+	}
+
 	/** The envelope was parsed again for its id and type, and copied four times on its way into the frame. */
 	@Test
 	void whatAPublishAllocates() throws Exception {

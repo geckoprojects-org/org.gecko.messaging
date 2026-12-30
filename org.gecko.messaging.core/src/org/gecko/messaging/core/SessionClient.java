@@ -337,12 +337,13 @@ final class SessionClient implements MessagingSession {
 	/** Ends a closing session whose receive stream is gone, or got nothing for the lease. */
 	private void keepClosing(long now) {
 		SubscriptionHandle h = receiving;
-		if (h.isClosed()) {
+		if (h != null && h.isClosed()) {
 			end(closingFailure);
 			return;
 		}
-		SubscriptionBuffer buffer = h.sink().buffer();
-		if (h.deliveryLock.isLocked() || buffer != null && buffer.buffered() > 0) {
+		// not there yet if the close came while the subscription was being made
+		SubscriptionBuffer buffer = h == null ? null : h.sink().buffer();
+		if (h != null && h.deliveryLock.isLocked() || buffer != null && buffer.buffered() > 0) {
 			// a slow application: the broker may hold back the rest until it took these
 			lastReceived = now;
 		} else if (now - lastReceived > TimeUnit.MILLISECONDS.toNanos(lease)) {

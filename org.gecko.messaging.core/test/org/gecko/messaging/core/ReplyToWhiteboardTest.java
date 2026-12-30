@@ -141,6 +141,8 @@ class ReplyToWhiteboardTest {
 		openSession("last");
 		await(() -> refused("last"));
 		assertThat(whiteboard.toDTOs()[0].openSessions).isEqualTo(2);
+		await(() -> whiteboard.toDTOs()[0].refusedRequests == 2);
+		assertThat(whiteboard.toDTOs()[0].handledRequests).as("without the refused").isEqualTo(3);
 	}
 
 	/** Its requester cannot answer yet. */

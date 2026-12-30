@@ -88,8 +88,6 @@ public class SimpleMessageContextBuilder
 			d.requeueOnReject = ack.isRequeueOnReject();
 			d.postAcknowledge = ack.getPostAcknowledge();
 			d.postReject = ack.getPostReject();
-			d.acknowledgeConfigured = d.acknowledgeFilter != null || d.acknowledgeFunction != null || d.manualAcknowledge
-					|| d.postAcknowledge != null || d.postReject != null;
 		}
 		if (context instanceof CloudEventMessageContext ce) {
 			copyCloudEvent(d, ce.getCloudEvent());
@@ -273,42 +271,36 @@ public class SimpleMessageContextBuilder
 	@Override
 	public AcknowledgeMessageContextBuilder acknowledgeFilter(Predicate<Message> filter) {
 		data.acknowledgeFilter = filter;
-		data.acknowledgeConfigured = true;
 		return this;
 	}
 
 	@Override
 	public AcknowledgeMessageContextBuilder acknowledgeFunction(Consumer<Message> function) {
 		data.acknowledgeFunction = function;
-		data.acknowledgeConfigured = true;
 		return this;
 	}
 
 	@Override
 	public AcknowledgeMessageContextBuilder manualAcknowledge() {
 		data.manualAcknowledge = true;
-		data.acknowledgeConfigured = true;
 		return this;
 	}
 
 	@Override
 	public AcknowledgeMessageContextBuilder requeueOnReject(boolean requeue) {
 		data.requeueOnReject = requeue;
-		data.acknowledgeConfigured = true;
 		return this;
 	}
 
 	@Override
 	public AcknowledgeMessageContextBuilder postAcknowledge(Consumer<Message> consumer) {
 		data.postAcknowledge = consumer;
-		data.acknowledgeConfigured = true;
 		return this;
 	}
 
 	@Override
 	public AcknowledgeMessageContextBuilder postReject(Consumer<Message> consumer) {
 		data.postReject = consumer;
-		data.acknowledgeConfigured = true;
 		return this;
 	}
 

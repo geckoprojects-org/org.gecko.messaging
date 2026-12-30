@@ -338,12 +338,15 @@ final class ReplyToWhiteboard {
 		}
 		String requested = request.getContext().getReplyToChannel();
 		String reply = requested != null ? requested : b.replyChannel;
-		b.handled.incrementAndGet();
+		if (!b.session) {
+			b.handled.incrementAndGet();
+		}
 		try {
 			if (b.session) {
-				SessionResponder.open(instance, (ReplyToSessionHandler) b.handler, request, b.sessionChannelPrefix, b.sessions,
+				boolean opened = SessionResponder.open(instance, (ReplyToSessionHandler) b.handler, request, b.sessionChannelPrefix, b.sessions,
 						() -> responseBuilder(request, reply), () -> instance.publishControl(
 								responseBuilder(request, reply).header(HEADER_REPLY_ERROR, RESPONDER_FAILED).buildMessage(), null));
+				(opened ? b.handled : b.refused).incrementAndGet();
 				if (b.unbound) {
 					// the handler went while the session opened: nobody else ends it
 					for (SessionResponder s : List.copyOf(b.sessions)) {

@@ -1193,7 +1193,7 @@ resumed the session; `cause` is set for `DISCONNECTED` and `CLOSED`.
   the listener hears all instances** (unlike reply-to handlers).
 - A listener registered while an instance is in a state is told that state at once with
   `previousState == null`.
-- Events of one instance are delivered in order, on a worker thread; a listener MUST NOT block.
+- Events of one instance are delivered in order, on its thread for callbacks (§2.1); a listener MUST NOT block.
   Exceptions are logged.
 
 ---
@@ -1638,7 +1638,7 @@ HTTP runtime's idle timeout.
 | `basePath` | required | path below which the channels lie, e.g. `/events` |
 | `authorization` | `authorizer` | see above |
 | `authorizer.target` | none | filter selecting the `SseAuthorizer` |
-| `heartbeat` | `20` | s of silence before a comment is written (min 1) |
+| `heartbeat` | `20` | s of silence after which a comment is due, written within half as much again (min 1) |
 | `maxConnections` | `64` | open streams of the instance, then `503` |
 | `maxQueuedFrames` | `64` | frames queued per client, then the client is closed |
 | `maxQueuedBytes` | `67108864` | bytes queued for all clients of the instance together, at least `maxMessageSize`; beyond, the client with the most waiting is closed. A frame for many clients counts once |

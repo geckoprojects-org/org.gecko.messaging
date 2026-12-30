@@ -98,14 +98,15 @@ final class SessionResponder {
 	 * @param open the open sessions of the handler
 	 * @param responseBuilders builders of messages to the requester
 	 * @param refuse tells the requester a refusal
+	 * @return {@code false} if the request was refused or is no session request: the handler was not called
 	 */
-	static void open(AbstractMessagingInstance instance, ReplyToSessionHandler handler, Message request, String channelPrefix,
+	static boolean open(AbstractMessagingInstance instance, ReplyToSessionHandler handler, Message request, String channelPrefix,
 			Set<SessionResponder> open,
 			Supplier<MessageContextBuilder> responseBuilders, Runnable refuse) {
 		String id = request.getContext().getCorrelationId();
 		String reply = request.getContext().getReplyToChannel();
 		if (id == null || reply == null || !"open".equals(request.getContext().getHeaders().get(HEADER_SESSION))) {
-			return; // not a session request: nothing to answer to
+			return false; // not a session request: nothing to answer to
 		}
 		MessagingConfiguration config = instance.getConfiguration();
 		long min = config.number("minSessionLease", 1_000);
@@ -137,7 +138,7 @@ final class SessionResponder {
 		if (full) {
 			LOG.fine(() -> "Refusing session " + id + ": too many open sessions");
 			refuse.run();
-			return;
+			return false;
 		}
 		try {
 			s.start(handler, request, responseBuilders);
@@ -146,6 +147,7 @@ final class SessionResponder {
 			s.end(e, false);
 			refuse.run();
 		}
+		return true;
 	}
 
 	/**
