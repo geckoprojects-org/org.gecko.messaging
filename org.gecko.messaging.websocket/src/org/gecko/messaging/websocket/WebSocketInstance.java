@@ -288,7 +288,7 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 	}
 
 	/** @return the open session of a channel, connected now if there is none */
-	private ChannelSession session(String channel) throws Exception {
+	ChannelSession session(String channel) throws Exception {
 		ChannelSession connection = control;
 		if (connection == null) {
 			throw new MessagingException("WebSocket instance " + getName() + " is not connected");
@@ -449,13 +449,16 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 		}
 		try {
 			synchronized (sessions) {
-				if (!sessions.remove(channel, ended)) {
-					return; // replaced or closed meanwhile
+				ChannelSession current = sessions.get(channel);
+				if (current == ended) {
+					sessions.remove(channel);
+					publishOnly.remove(channel);
 				}
-				publishOnly.remove(channel);
-				if (!subscriptions.containsKey(channel)) {
-					return; // published to only: the next publish opens a session
+				if (current == null || !subscriptions.containsKey(channel)) {
+					return; // closed meanwhile, or published to only: the next publish opens a session
 				}
+				// a publish to the channel may have opened the next session before: what was sent
+				// in between is lost for the subscriptions all the same, and that is to be told
 			}
 			session(channel);
 			long n = reopened.incrementAndGet();
@@ -526,7 +529,7 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			public void complete() {
 				synchronized (flow) {
 					inFlight--;
-					if (!paused || !room()) {
+					if (!paused || !closing && !room()) {
 						return;
 					}
 					paused = false;
@@ -544,9 +547,10 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			this.channel = channel;
 		}
 
+		/** @return {@code false} also for a session that is lost and that Jetty has not closed yet: it sends nothing more */
 		boolean isOpen() {
 			Session s = session;
-			return s != null && s.isOpen();
+			return !closing && s != null && s.isOpen();
 		}
 
 		/** @return {@code false} if the session is closed: nothing was sent and the callback not called */
@@ -586,6 +590,13 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			if (s != null && s.isOpen()) {
 				s.close(StatusCode.NORMAL, null, Callback.NOOP);
 			}
+			synchronized (flow) {
+				if (!paused) {
+					return; // a frame is asked for, or who handles the present one asks for the next
+				}
+				paused = false;
+			}
+			demand();
 		}
 
 		@Override
@@ -594,15 +605,23 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			if (closing) {
 				// given up while it opened
 				s.close(StatusCode.NORMAL, null, Callback.NOOP);
-				return;
 			}
 			s.demand();
 		}
 
+		/**
+		 * Asks for the next frame, also once this side has closed: the answer of the hub to the
+		 * close is a frame as well, and unread it keeps the socket open until the idle timeout.
+		 */
 		private void demand() {
 			Session s = session;
-			if (s != null && s.isOpen()) {
+			if (s == null) {
+				return;
+			}
+			try {
 				s.demand();
+			} catch (RuntimeException e) {
+				LOG.log(Level.FINE, "No further frame from a WebSocket session that ended", e);
 			}
 		}
 
@@ -616,7 +635,7 @@ public final class WebSocketInstance extends AbstractMessagingInstance {
 			}
 			dispatch(channel, bytes, taken);
 			synchronized (flow) {
-				if (!room()) {
+				if (!closing && !room()) {
 					paused = true;
 					return;
 				}
