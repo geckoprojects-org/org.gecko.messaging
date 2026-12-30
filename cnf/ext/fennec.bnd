@@ -23,7 +23,7 @@ javac.target: 21
 -jpms-module-info:
 
 # Maven Central (read-only) — not provided by workspace-minimal. The snapshot URL serves
-# snapshots of org.geckoprojects artifacts; Paho (org.geckoprojects.paho) is 1.3.0 from Central.
+# snapshots of org.geckoprojects artifacts; Paho (org.geckoprojects.paho) is 1.3.1-SNAPSHOT until 1.3.1 is released (paho#68).
 # High plugin index so it never collides with the base plugins (.1/.2).
 -plugin.5.Central: \
 	aQute.bnd.repository.maven.provider.MavenBndRepository; \
