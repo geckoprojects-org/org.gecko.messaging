@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Hashtable;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.SubmissionPublisher;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -40,6 +41,7 @@ import org.gecko.messaging.api.replyto.MessagingSession;
 import org.gecko.messaging.api.replyto.ReplyToPublisher;
 import org.gecko.messaging.api.MessagingException;
 import org.gecko.messaging.api.replyto.ReplyToSessionHandler;
+import org.gecko.messaging.api.replyto.ReplyToSingleSubscriptionHandler;
 import org.gecko.messaging.api.replyto.SessionEndedException;
 import org.gecko.messaging.api.runtime.MessageServiceRuntime;
 import org.gecko.messaging.api.util.Flows;
@@ -59,6 +61,8 @@ public class SessionTest extends AbstractMessagingTest {
 	private ReplyToPublisher replyTo;
 	private final List<MessagingSession> sessions = new ArrayList<>();
 	private final PushStreamProvider streams = new PushStreamProvider();
+	/** An instance of its own for the handlers, where a test needs other limits. */
+	private Sibling responder;
 
 	@BeforeEach
 	void needsSessions() {
@@ -67,8 +71,11 @@ public class SessionTest extends AbstractMessagingTest {
 	}
 
 	@AfterEach
-	void closeSessions() {
+	void closeSessions() throws Exception {
 		sessions.forEach(MessagingSession::close);
+		if (responder != null) {
+			responder.close();
+		}
 	}
 
 	private void handler(String channel, ReplyToSessionHandler handler) {
@@ -76,14 +83,63 @@ public class SessionTest extends AbstractMessagingTest {
 	}
 
 	private void handler(String channel, String sessionChannelPrefix, ReplyToSessionHandler handler) {
-		Hashtable<String, Object> props = new Hashtable<>();
-		props.put(MESSAGING_TARGET_PROPERTY, tck.filter());
-		props.put(REPLY_TO_SUBSCRIPTION_CHANNEL_PROPERTY, channel);
+		Hashtable<String, Object> props = handlerProperties(channel, tck.filter());
 		if (sessionChannelPrefix != null) {
 			props.put(REPLY_TO_SUBSCRIPTION_SESSION_CHANNEL_PREFIX_PROPERTY, sessionChannelPrefix);
 		}
 		register(ReplyToSessionHandler.class, handler, props);
 		tck.settle();
+	}
+
+	private static Hashtable<String, Object> handlerProperties(String channel, String target) {
+		Hashtable<String, Object> props = new Hashtable<>();
+		props.put(MESSAGING_TARGET_PROPERTY, target);
+		props.put(REPLY_TO_SUBSCRIPTION_CHANNEL_PROPERTY, channel);
+		return props;
+	}
+
+	/** Starts an instance with limits of its own and binds a handler of sessions to it. */
+	private void responder(Map<String, Object> limits, String channel, ReplyToSessionHandler handler) throws Exception {
+		responder = new Sibling(tck, "responder", limits);
+		responder.awaitConnected();
+		register(ReplyToSessionHandler.class, handler, handlerProperties(channel, responderFilter()));
+	}
+
+	private String responderFilter() {
+		return "(" + MESSAGING_NAME_PROPERTY + "=" + responder.name() + ")";
+	}
+
+	/** Waits until the responder subscribed the channels of its handlers. */
+	private void awaitHandlers(int count) {
+		tck.await("handlers bound", () -> responder.runtime().getRuntimeDTO().replyToSubscriptions.length == count);
+		tck.settle();
+	}
+
+	/** A requester that speaks the protocol by hand, so that it can stop anywhere in it. */
+	private final class ByHand {
+
+		private final String id = UUID.randomUUID().toString();
+		private final String reply = DEFAULT_REPLY_CHANNEL_PREFIX + "tck/" + id;
+		private final List<Message> received = collect(reply);
+
+		private void open(String channel) throws Exception {
+			publisher.publish(builder().content(Tck.bytes("open")).buildMessage(), builder().channel(channel).correlationId(id)
+					.replyTo(reply).header(HEADER_SESSION, "open").header(HEADER_SESSION_LEASE, 60_000L).buildContext()).getValue();
+		}
+
+		private void control(String kind, long granted) throws Exception {
+			String channel = String.valueOf(control("accept").getContext().getHeaders().get(HEADER_SESSION_CHANNEL));
+			publisher.publish(builder().buildMessage(), builder().channel(channel).correlationId(id).header(HEADER_SESSION, kind)
+					.header(HEADER_SESSION_GRANTED, granted).buildContext()).getValue();
+		}
+
+		private Message control(String kind) {
+			return received.stream().filter(m -> kind.equals(m.getContext().getHeaders().get(HEADER_SESSION))).findFirst().orElse(null);
+		}
+
+		private List<String> messages() {
+			return received.stream().filter(m -> !m.getContext().getHeaders().containsKey(HEADER_SESSION)).map(Tck::text).toList();
+		}
 	}
 
 	private MessagingSession open(String channel) throws Exception {
@@ -203,6 +259,67 @@ public class SessionTest extends AbstractMessagingTest {
 			}
 		}
 		assertThat(refused).as("refused beyond maxSessions").isNotNull();
+	}
+
+	/** More of them than the responder has workers: each waits for credit in the middle of its stream. */
+	@Test
+	void requestersThatTakeNothingMoreHoldUpNobodyElse() throws Exception {
+		String channel = tck.channel("session", "stalled");
+		String single = tck.channel("session", "stalled", "single");
+		responder(Map.of("workerThreads", 2L), channel, (request, commands, builders) -> streams.streamOf(
+				IntStream.range(0, 5).mapToObj(i -> builders.get().content(Tck.bytes("m" + i)).buildMessage())));
+		register(ReplyToSingleSubscriptionHandler.class,
+				(request, builder) -> builder.content(Tck.bytes("re " + Tck.text(request))).buildMessage(),
+				handlerProperties(single, responderFilter()));
+		awaitHandlers(2);
+		List<ByHand> stalled = Stream.generate(ByHand::new).limit(4).toList();
+		tck.settle();
+		for (ByHand requester : stalled) {
+			requester.open(channel);
+			tck.await("accepted", () -> requester.control("accept") != null);
+			requester.control("ready", 1);
+			tck.await("the one message granted", () -> requester.messages().size() == 1);
+		}
+		for (int i = 0; i < 5; i++) {
+			assertThat(Tck.text(replyTo.publishWithReply(text(single, "r" + i)).getValue())).as("a request beside them").isEqualTo("re r" + i);
+		}
+		for (ByHand requester : stalled) {
+			assertThat(requester.messages()).as("no more than granted").containsExactly("m0");
+			requester.control("credit", 10);
+		}
+		for (ByHand requester : stalled) {
+			tck.await("the end of the stream", () -> requester.control("close") != null && requester.messages().size() == 5);
+			assertThat(requester.messages()).containsExactly("m0", "m1", "m2", "m3", "m4");
+		}
+	}
+
+	/** The requester chooses the lease: a few {@code open} sent and forgotten kept everybody else out for as long. */
+	@Test
+	void aSessionNeverConfirmedGivesWayToANewOneAndAConfirmedOneDoesNot() throws Exception {
+		String channel = tck.channel("session", "giveway");
+		responder(Map.of("maxSessions", 2L, "sessionLease", 1000L), channel,
+				(request, commands, builders) -> commands.map(c -> builders.get().content(Tck.bytes("echo " + Tck.text(c))).buildMessage()));
+		awaitHandlers(1);
+		MessagingSession confirmed = open(channel);
+		List<Message> echoes = collect(confirmed.receive());
+		confirmed.send(builder().content(Tck.bytes("a")).buildMessage()).getValue();
+		tck.awaitSize(echoes, 1);
+		ByHand forgotten = new ByHand();
+		tck.settle();
+		forgotten.open(channel);
+		tck.await("accepted", () -> forgotten.control("accept") != null);
+		// longer than the lease of the responder, far less than the one this requester asked for
+		Thread.sleep(1500);
+
+		MessagingSession late = open(channel);
+		List<Message> lateEchoes = collect(late.receive());
+		late.send(builder().content(Tck.bytes("b")).buildMessage()).getValue();
+		tck.awaitSize(lateEchoes, 1);
+		tck.await("the forgotten session is told", () -> forgotten.control("close") != null);
+		assertThat(forgotten.control("close").getContext().getHeaders()).as("not taken for a complete stream").containsKey(HEADER_REPLY_ERROR);
+		confirmed.send(builder().content(Tck.bytes("c")).buildMessage()).getValue();
+		tck.awaitSize(echoes, 2);
+		assertThat(echoes).extracting(Tck::text).as("the confirmed session goes on").containsExactly("echo a", "echo c");
 	}
 
 	@Test
