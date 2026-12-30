@@ -1480,7 +1480,7 @@ counterpart of §13.5. It keeps nothing — a message reaches the sessions open 
 | Item | Value |
 |---|---|
 | Protocol / factory PID | `memory` / `org.gecko.messaging.memory` |
-| Broker | in the JVM, named by `uri` `memory://<broker>`, default `default`; instances on the same broker talk to each other; one delivery thread per broker |
+| Broker | in the JVM, named by `uri` `memory://<broker>`, default `default`; instances on the same broker talk to each other; one routing thread per broker and one delivery thread per connected instance, both only while in use |
 | Channels | MQTT topic matching (`+`, `#`, `/`); queues round robin; extension must match if the subscription has one |
 | Features | all except `cloudEvents` (which follows the configuration) |
 | Purpose | tests of messaging applications and the reference TCK run without external broker |
@@ -1489,8 +1489,9 @@ QoS 1 and 2 are met by lossless in-process delivery; `timeToLive` applies to the
 message and to one that waits in a queue — an expired one reaches no later subscriber, others are
 delivered at once; `durable` channels last as long as the broker. A message to a queue nobody
 receives from waits for the first receiver. A single message has no size limit, but what waits is
-bounded: a publish fails while 100 000 messages or 64 MiB wait for the delivering thread, or in the
-queue the message goes to. `InMemoryBroker`
+bounded: a publish fails while 100 000 messages or 64 MiB wait for the routing thread, in the queue
+the message goes to, or for an instance that subscribes its channel. A stalled subscriber holds up
+its own instance, no other one on the broker. `InMemoryBroker`
 offers `dropConnections()` and `setAvailable(boolean)` for tests.
 
 ### 13.8 Typed Event Bridge (`org.gecko.messaging.typedevent`)
